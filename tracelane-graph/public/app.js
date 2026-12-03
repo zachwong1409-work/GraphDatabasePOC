@@ -64,21 +64,66 @@ async function refreshStatus() {
 }
 function setBadge() {
   const el = document.querySelector('#qcount'), n = S.saved.filter(r => !isDone(r.id)).length;
+  if (!el) return; // not rendered while the menu is being customised
   el.hidden = !n; el.textContent = n;
 }
 async function loadSaved() { try { S.saved = (await api('/applications?filter=saved&limit=60')).rows; setBadge(); } catch { /* badge is optional */ } }
 
 /* ------------------------------------------------------------------ router */
-const NAV = { '': 'Dashboard', model: 'Model and controls', applications: 'Applications', check: 'New application', dealers: 'Dealers', mule: 'Mule networks', identity: 'Identity matching', report: 'Pilot report', audit: 'Audit log', how: 'Rules' };
-const routes = [[/^#\/applications$/, applications], [/^#\/app\/([\w-]+)$/, m => investigate(m[1])], [/^#\/check$/, check], [/^#\/model$/, model], [/^#\/dealers$/, dealers], [/^#\/mule$/, mule], [/^#\/mule\/(NET-\d+)$/, m => muleCase(m[1])], [/^#\/identity$/, identity], [/^#\/report$/, report], [/^#\/audit$/, audit], [/^#\/file\/([\w-]+)$/, m => caseFile(m[1])], [/^#\/how$/, how], [/^#?\/?$/, overview]];
+/* Menu structure. Each app is a group of pages; adding an app is one entry here. Hiding a page is a view preference kept in this browser, not access control. */
+const ITEM = {
+  home: { label: 'Home', href: '#/', icon: '<path d="M3 9.5 10 3l7 6.5V17H3z"/><path d="M8 17v-5h4v5"/>' },
+  start: { label: 'Get started', href: '#/start', icon: '<circle cx="10" cy="10" r="7"/><path d="m8.5 7 4 3-4 3z"/>' },
+  loan: { label: 'Overview', crumb: 'Loan approval', href: '#/loan', icon: '<rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/>' },
+  applications: { label: 'Applications', href: '#/applications', icon: '<path d="M6 5h11M6 10h11M6 15h11"/><circle cx="3" cy="5" r=".6"/><circle cx="3" cy="10" r=".6"/><circle cx="3" cy="15" r=".6"/>' },
+  check: { label: 'New application', href: '#/check', icon: '<circle cx="10" cy="10" r="7"/><path d="M10 6.5v7M6.5 10h7"/>' },
+  dealers: { label: 'Dealers', href: '#/dealers', icon: '<path d="M3 9l1.5-4.5h11L17 9M3 9v7h14V9M3 9h14M8 16v-4h4v4"/>' },
+  report: { label: 'Pilot report', href: '#/report', icon: '<path d="M4 16V9M10 16V4M16 16v-5"/>' },
+  mule: { label: 'Mule networks', href: '#/mule', icon: '<circle cx="4" cy="10" r="2"/><circle cx="16" cy="5" r="2"/><circle cx="16" cy="15" r="2"/><circle cx="10" cy="10" r="2"/><path d="M6 10h2M12 9l2.5-3M12 11l2.5 3"/>' },
+  identity: { label: 'Identity matching', href: '#/identity', icon: '<circle cx="6" cy="10" r="3.2"/><circle cx="14" cy="10" r="3.2"/>' },
+  audit: { label: 'Audit log', href: '#/audit', icon: '<path d="M5 3.5h10v13H5z"/><path d="M8 8l1.2 1.2L12 6.6M8 13h4"/>' },
+  model: { label: 'Model and controls', href: '#/model', icon: '<path d="M5 3.5h10v13H5z"/><path d="M8 7h4M8 10h4M8 13h2"/>' },
+  how: { label: 'Rules', href: '#/how', icon: '<path d="M10 2.5 16.5 5v4.6c0 3.7-2.7 6.4-6.5 7.9-3.8-1.5-6.5-4.2-6.5-7.9V5z"/><path d="m7.2 10 2 2 3.6-4"/>' }
+};
+const APPS = [
+  { id: 'loan', name: 'Loan approval', blurb: 'Catch fraud rings in loan applications and decide with the evidence in front of you.', items: ['loan', 'applications', 'check', 'dealers', 'report'] },
+  { id: 'aml', name: 'AML investigation', blurb: 'Find networks of mule accounts and draft suspicious transaction reports.', items: ['mule'] },
+  { id: 'platform', name: 'Platform', blurb: 'Shared tools: identity matching, the audit log, the model description and the rules.', items: ['identity', 'audit', 'model', 'how'] }
+];
+const LOCKED = new Set(['applications', 'mule']); // work queues: never hideable, so waiting work cannot be buried
+const pref = (k, d) => { try { return JSON.parse(store.get(k)) ?? d; } catch { return d; } };
+const appOf = k => APPS.find(a => a.items.includes(k))?.id;
+const keyOf = p => p === '#/' || p === '#' || p === '' ? 'home' : p.startsWith('#/app/') || p.startsWith('#/file/') ? 'applications' : (p.match(/^#\/(\w+)/) || [])[1];
+const navEl = document.querySelector('#nav');
+const navLink = (k, on) => { const it = ITEM[k]; return `<a href="${it.href}" data-k="${k}"${on ? ' class="on" aria-current="page"' : ''}><svg viewBox="0 0 20 20" aria-hidden="true">${it.icon}</svg><span>${esc(it.label)}</span>${k === 'applications' ? '<em id="qcount" class="badge" hidden></em>' : ''}</a>`; };
+function renderNav(cur) {
+  const hidden = new Set(pref('tl-hidden', [])), coll = new Set(pref('tl-coll', [])), edit = !!S.editNav;
+  const item = k => edit ? `<label class="navedit"><input type="checkbox" data-vis="${k}"${hidden.has(k) ? '' : ' checked'}${LOCKED.has(k) ? ' disabled checked' : ''}><span>${esc(ITEM[k].label)}</span>${LOCKED.has(k) ? '<small>always shown</small>' : ''}</label>` : navLink(k, k === cur);
+  const groups = APPS.map(a => {
+    const ks = edit ? a.items : a.items.filter(k => !hidden.has(k) || k === cur); if (!ks.length) return '';
+    const open = edit || !coll.has(a.id);
+    return `<div class="navgroup"><button type="button" class="grp" data-grp="${a.id}" aria-expanded="${open}"><span>${esc(a.name)}</span><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="m3 4.5 3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>${open ? `<div class="grpitems">${ks.map(item).join('')}</div>` : ''}</div>`;
+  }).join('');
+  navEl.innerHTML = navLink('home', cur === 'home') + navLink('start', cur === 'start') + groups + `<button type="button" class="navcust" id="navcust" aria-pressed="${edit}">${edit ? 'Done' : 'Customise menu'}</button>` + (edit ? '<p class="navnote">Hiding a page only removes it from this menu in this browser. It does not block access.</p>' : '');
+  setBadge();
+}
+navEl.addEventListener('click', e => {
+  const g = e.target.closest('[data-grp]');
+  if (g) { const c = new Set(pref('tl-coll', [])); c.has(g.dataset.grp) ? c.delete(g.dataset.grp) : c.add(g.dataset.grp); store.set('tl-coll', JSON.stringify([...c])); renderNav(S.cur); }
+  else if (e.target.closest('#navcust')) { S.editNav = !S.editNav; renderNav(S.cur); }
+});
+navEl.addEventListener('change', e => {
+  const v = e.target.dataset.vis; if (!v || LOCKED.has(v)) return;
+  const h = new Set(pref('tl-hidden', [])); e.target.checked ? h.delete(v) : h.add(v); store.set('tl-hidden', JSON.stringify([...h]));
+});
+const routes = [[/^#\/loan$/, overview], [/^#\/start$/, start], [/^#\/applications$/, applications], [/^#\/app\/([\w-]+)$/, m => investigate(m[1])], [/^#\/check$/, check], [/^#\/model$/, model], [/^#\/dealers$/, dealers], [/^#\/mule$/, mule], [/^#\/mule\/(NET-\d+)$/, m => muleCase(m[1])], [/^#\/identity$/, identity], [/^#\/report$/, report], [/^#\/audit$/, audit], [/^#\/file\/([\w-]+)$/, m => caseFile(m[1])], [/^#\/how$/, how], [/^#?\/?$/, home]];
 async function route() {
-  const h = location.hash || '#/', pathOnly = h.split('?')[0];
-  let cur = '';
-  document.querySelectorAll('#nav a').forEach(a => {
-    const k = a.dataset.k, on = k === '' ? pathOnly === '#/' || pathOnly === '#' : pathOnly.includes('/' + k) || (k === 'applications' && (pathOnly.startsWith('#/app/') || pathOnly.startsWith('#/file/')));
-    a.classList.toggle('on', on); on ? (a.setAttribute('aria-current', 'page'), cur = k) : a.removeAttribute('aria-current');
-  });
-  crumb(`<b>${NAV[cur]}</b>`);
+  const h = location.hash || '#/', pathOnly = h.split('?')[0], cur = keyOf(pathOnly);
+  S.cur = cur;
+  if (S.editNav || !navEl.querySelector(`[data-k="${cur}"]`) || !navEl.children.length) renderNav(cur);
+  else navEl.querySelectorAll('a[data-k]').forEach(a => { const on = a.dataset.k === cur; a.classList.toggle('on', on); on ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); });
+  if (route.last !== h) { route.last = h; if (appOf(cur)) { const u = pref('tl-use', {}); u[cur] = (u[cur] || 0) + 1; store.set('tl-use', JSON.stringify(u)); } } // what "Frequently used" on Home is built from
+  crumb(`<b>${esc(ITEM[cur]?.crumb ?? ITEM[cur]?.label ?? '')}</b>`);
   main.setAttribute('aria-busy', 'true'); skeleton();
   try {
     await authInit();
@@ -92,6 +137,75 @@ async function route() {
   main.setAttribute('aria-busy', 'false'); window.scrollTo(0, 0);
 }
 addEventListener('hashchange', route); route();
+
+/* ------------------------------------------------------------------ home */
+const shortcut = k => `<a class="sc2" href="${ITEM[k].href}"><span class="ic ${appOf(k)}"><svg viewBox="0 0 20 20" aria-hidden="true">${ITEM[k].icon}</svg></span><span>${esc(ITEM[k].label)}</span></a>`;
+async function home() {
+  // each widget loads independently: one failure shows "unavailable" for that widget only, never a zero
+  const get = p => api(p).catch(e => { if (e.signin) throw e; return null; });
+  const [o, list, m] = await Promise.all([get('/overview'), get('/applications?filter=saved&limit=60'), get('/mule')]);
+  if (list) { S.saved = list.rows; setBadge(); }
+  const pending = list ? list.rows.filter(r => !isDone(r.id)) : null, awaiting = Object.values(S.cases).filter(c => c.status === 'pending_approval').length;
+  const st = n => m?.states[n.id]?.status ?? 'open', b = o?.backtest, me = meUser();
+  const muleOpen = m ? m.nets.filter(n => st(n) === 'open').length : null, muleEsc = m ? m.nets.filter(n => st(n) === 'escalated').length : null;
+  const tile = (label, v, sub, href, tip, hot) => `<div class="kpi"><div class="l">${label} ${info(tip)}</div><div class="v ${hot && v ? 'bad' : ''}">${v ?? '–'}</div><div class="s">${v === null ? 'unavailable right now' : `<a href="${href}">${sub} →</a>`}</div></div>`;
+  const use = pref('tl-use', {}), DEF = ['applications', 'mule', 'report', 'check', 'dealers', 'identity'];
+  const freq = [...new Set([...Object.keys(use).filter(k => ITEM[k] && appOf(k)).sort((a, c) => use[c] - use[a]), ...DEF])].slice(0, 6);
+  const exposure = o ? o.rings.reduce((s, r) => s + r.exposure, 0) : 0, maxEx = o ? Math.max(1, ...o.rings.map(r => r.exposure)) : 1;
+  const lone = b?.missedLoneFraud ?? 0, early = b ? b.fraudPassedRules - b.caughtByGraph - lone : 0;
+  const nets = m ? [...m.nets].sort((a, c) => c.outboundTotal - a.outboundTotal).slice(0, 5) : [], maxOut = Math.max(1, ...nets.map(n => n.outboundTotal));
+  const ctl = [[S.chain?.ok, 'Audit log', S.chain ? (S.chain.ok ? `Verified · ${S.chain.count} records` : `Broken at record ${S.chain.brokenAt}`) : 'Unavailable'],
+    [S.auth.required, 'Sign-in', S.auth.required ? 'Password sign-in required' : 'Demo mode · anyone can pick an identity'],
+    [S.status.engine === 'neo4j' && !S.status.error, 'Graph engine', S.status.engine === 'neo4j' ? (S.status.error ? 'Neo4j offline' : 'Neo4j Aura · live') : 'In-memory engine'],
+    [true, 'Data', 'Synthetic only · no real customer data']];
+  const banner = store.get('tl-start-hide') === '1' ? '' : `<section class="card banner" id="banner"><div><b>New to TraceLane?</b><p class="muted">A five-step walkthrough takes about two minutes and uses the demo data.</p></div><span class="grow"></span><a class="btn" href="#/start">Get started</a><button type="button" class="ghost sm" id="bannerx" aria-label="Hide this">Hide</button></section>`;
+  main.innerHTML = `<div class="pagehead"><div><h1>Home</h1><p class="sub">${me ? esc(me.name) + ' · ' + roleName(me.role) + ' · ' : ''}Synthetic demo data</p></div><a class="btn" href="#/check">+ New application</a></div>${banner}
+    <div class="home"><div class="col">
+      <section class="card"><header><h2>Work waiting ${info('Everything that needs a person. Nothing here is decided automatically.')}</h2></header><div class="body"><div class="tiles">
+        ${tile('Applications to review', pending?.length ?? null, 'Open the queue', '#/applications', 'Approved by credit policy but referred by the graph. Each needs a decision.', true)}
+        ${tile('Overrides awaiting approval', list ? awaiting : null, 'See applications', '#/applications', 'Decisions that go against the recommendation and need a second person to approve.', true)}
+        ${tile('Mule cases open', muleOpen, 'Open networks', '#/mule', 'Network cases with no decision yet.', true)}
+        ${tile('Escalated, not filed', muleEsc, 'Review escalations', '#/mule', 'Mule cases escalated by an analyst and waiting for an approver to mark the report as filed.', true)}</div></div></section>
+      <section class="card"><header><h2>Replay on the demo data ${info('Each application is scored using only what was known on its day. Of the fraudulent applications that passed credit policy, this is what the graph would have done. The data is synthetic, so this shows the mechanics, not real accuracy.')}</h2><span class="grow"></span><a class="more" href="#/report">Pilot report</a></header><div class="body">${b ? `
+        <div class="stats3"><div><div class="v">${pct(b.recall)}</div><div class="l">caught on day one</div></div><div><div class="v">${b.caughtByGraph}<small> of ${b.fraudPassedRules}</small></div><div class="l">fraud referred</div></div><div><div class="v">${b.falseReferrals}</div><div class="l">false referrals</div></div></div>
+        <div class="split" role="img" aria-label="Caught ${b.caughtByGraph}, first in ring ${early}, lone fraud ${lone}"><div style="background:var(--accent);flex:${b.caughtByGraph}">${b.caughtByGraph}</div><div style="background:var(--split-early);flex:${early}">${early}</div><div style="background:var(--split-lone);color:var(--ink);flex:${lone}">${lone}</div></div>
+        <div class="legend"><span><i style="background:var(--accent)"></i>Referred</span><span><i style="background:var(--split-early)"></i>First in ring</span><span><i style="background:var(--split-lone)"></i>Lone fraud</span></div>
+        ${b.byRing?.length ? b.byRing.map(r => `<div class="hbar"><span>${esc(r.name.replace(/ \(.*\)/, ''))}</span><span class="track"><i style="width:${r.caught / r.passedRules * 100}%"></i></span><span class="n">${r.caught}/${r.passedRules}</span></div>`).join('') : ''}` : '<div class="empty muted">Replay unavailable right now.</div>'}</div></section>
+      <section class="card"><header><h2>Fraud networks ${info('Groups of applications joined by shared phones, devices or bank accounts. Money financed through each network, with the darker part approved after the graph could have flagged it.')}</h2><span class="grow"></span><a class="more" href="#/loan">Loan overview</a></header>
+        <div>${o ? o.rings.map(r => ringRow(r, maxEx)).join('') + `<p class="foot">${myrM(exposure)} financed through ${o.rings.length} networks</p>` : '<div class="empty muted">Unavailable right now.</div>'}</div></section>
+    </div><div class="col">
+      <section class="card"><header><h2>Frequently used ${info('Built from the pages you open most in this browser. Until you have a history it shows a sensible starting set.')}</h2><span class="grow"></span><button type="button" class="ghost sm" id="allbtn" aria-expanded="false" aria-controls="allapps">All apps</button></header>
+        <div class="body"><div class="sc2grid">${freq.map(shortcut).join('')}</div>
+        <div id="allapps" hidden>${APPS.map(a => `<h4 class="mini">${esc(a.name)}</h4><p class="muted appblurb">${esc(a.blurb)}</p><div class="sc2grid">${a.items.map(shortcut).join('')}</div>`).join('')}</div></div></section>
+      <section class="card"><header><h2>Mule networks ${info('Related account alerts grouped into one case each, ordered by money that left the network. Synthetic accounts and transfers.')}</h2><span class="grow"></span><a class="more" href="#/mule">View all</a></header>
+        <div>${m ? nets.map(n => `<a class="mrow" href="#/mule/${esc(n.id)}"><b>${esc(n.id)}</b><span class="xbar" role="img" aria-label="${myrM(n.outboundTotal)} left the network"><i style="width:${n.outboundTotal / maxOut * 100}%"></i></span><span class="amt">${myrM(n.outboundTotal)}</span>${mchip(st(n))}</a>`).join('') || '<div class="empty muted">No network cases.</div>' : '<div class="empty muted">Unavailable right now.</div>'}</div></section>
+      <section class="card"><header><h2>Control health ${info('The state of the safeguards, read live. Anything not in place is shown as such.')}</h2><span class="grow"></span><a class="more" href="#/model">Model and controls</a></header>
+        <div class="body ctl">${ctl.map(([ok, name, text]) => `<div><i class="dot ${ok ? 'ok' : 'warn'}" aria-hidden="true"></i><b>${name}</b><span class="muted">${esc(text)}</span></div>`).join('')}</div></section>
+    </div></div>`;
+  document.querySelector('#allbtn').onclick = e => { const el = document.querySelector('#allapps'), open = el.hidden; el.hidden = !open; e.target.setAttribute('aria-expanded', open); e.target.textContent = open ? 'Fewer apps' : 'All apps'; };
+  const bx = document.querySelector('#bannerx'); if (bx) bx.onclick = () => { store.set('tl-start-hide', '1'); document.querySelector('#banner').remove(); };
+}
+
+/* ------------------------------------------------------------------ get started */
+async function start() {
+  const get = p => api(p).catch(e => { if (e.signin) throw e; return null; });
+  const [l, m] = await Promise.all([get('/applications?filter=saved&limit=1'), get('/mule')]);
+  const done = new Set(pref('tl-start', []));
+  const steps = [
+    ['review', 'Open the review queue', 'These applications passed credit policy, and the graph referred them anyway. Each needs a person to decide.', '#/applications', 'Open the queue'],
+    ['route', 'Follow the red route to fraud', 'Open the top case. The red route on the map shows how this applicant connects to a confirmed fraud case, through a shared phone, device or bank account.', l?.rows[0] ? '#/app/' + l.rows[0].id : '#/applications', 'Open a case'],
+    ['thr', 'Move the threshold', 'The pilot report replays history. Drag the slider to see fraud caught against genuine applicants wrongly referred.', '#/report', 'Open the pilot report'],
+    ['mule', 'Open a mule network', 'The same graph applied to money. See how funds move through linked accounts, and the suspicious transaction report draft.', m?.nets[0] ? '#/mule/' + m.nets[0].id : '#/mule', 'Open a network'],
+    ['audit', 'Check the audit log', 'Every decision is recorded in a tamper-evident chain. Each record carries the hash of the one before it.', '#/audit', 'Open the log']
+  ];
+  const n = steps.filter(s => done.has(s[0])).length;
+  main.innerHTML = `<div class="pagehead"><div><h1>Get started</h1><p class="sub">${n} of ${steps.length} steps done · about two minutes</p></div></div>
+    <section class="card"><div class="body"><p style="margin:0 0 8px"><b>TraceLane finds groups that look like separate people but are linked.</b> It maps what applicants and accounts share, such as phones, devices and bank accounts, and shows a reviewer the route to a known fraud case or the path money took.</p>
+      <p class="muted" style="margin:0">People decide. TraceLane recommends, explains and records. Everything here runs on synthetic data we wrote, so the results show the mechanics, not how accurate it would be on a real portfolio.</p></div></section>
+    <ol class="steps">${steps.map(([k, t, d, href, cta], i) => `<li class="card step${done.has(k) ? ' done' : ''}"><span class="num" aria-hidden="true">${done.has(k) ? '✓' : i + 1}</span><div class="grow"><b>${esc(t)}</b><p class="muted">${esc(d)}</p></div><a class="btn ghostbtn" href="${href}" data-step="${k}">${esc(cta)}</a></li>`).join('')}</ol>
+    <p class="tbl-note">Steps are ticked when you open them. This progress is kept in this browser only.</p>`;
+  main.querySelectorAll('[data-step]').forEach(a => a.addEventListener('click', () => { const d = new Set(pref('tl-start', [])); d.add(a.dataset.step); store.set('tl-start', JSON.stringify([...d])); }));
+}
 
 /* ------------------------------------------------------------------ first run */
 function needsLoad() {
@@ -123,7 +237,7 @@ async function overview() {
   const exposure = o.rings.reduce((s, r) => s + r.exposure, 0), held = pending.reduce((s, r) => s + r.amount, 0);
   const shown = (pending.length ? pending : list.rows).slice(0, 6);
   main.innerHTML = `
-    <div class="pagehead"><div><h1>Dashboard</h1><p class="sub">${o.apps.toLocaleString()} applications · ${o.rulesApproved.toLocaleString()} passed credit policy</p></div>
+    <div class="pagehead"><div><h1>Loan approval</h1><p class="sub">${o.apps.toLocaleString()} applications · ${o.rulesApproved.toLocaleString()} passed credit policy</p></div>
       <a class="btn" href="#/check">+ New application</a></div>
     <div class="kpis4">
       <div class="kpi"><div class="l">Awaiting review ${info('Approved by credit policy but referred by the graph because of links to fraud rings. Each needs a decision.')}</div><div class="v ${pending.length ? 'bad' : ''}">${pending.length}</div><div class="s">of ${list.total} referred${awaiting ? ` · ${awaiting} await approval` : ''}</div></div>
