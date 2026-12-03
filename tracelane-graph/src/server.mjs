@@ -18,6 +18,10 @@ import { factsFor, narrate } from './narrative.mjs';
 import { analyseDealers } from './dealers.mjs';
 import { generateMule, analyseMule, mulefacts, narrateMule } from './mule.mjs';
 import * as Q from './cypher.mjs';
+import { generate as generateAml } from './aml/gen.mjs';
+import { MemoryGraph as AmlGraph } from './aml/memory.mjs';
+import { P as AML_P, DAY as AML_DAY, TYPOLOGIES as AML_TYPES, alertId as amlAlertId, runDetection as runAml } from './aml/detect.mjs';
+import * as AQ from './aml/cypher.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const cachePath = join(root, 'data', 'analysis.json');
@@ -32,6 +36,22 @@ export async function createApp({ forceMemory = false, quiet = false, messy = tr
   const cfg = forceMemory ? null : auraConfig();
   const cases = new CaseLog(casesPath);
   const muleData = generateMule(ds.asOf), mule = analyseMule(muleData), netById = new Map(mule.nets.map(n => [n.id, n]));
+  // Typology alerts (structuring, circular flow, layering, mule account, sanctions exposure, hidden ownership, shared identifier ring),
+  // ported from the earlier aml-graph build. Runs on the in-memory engine, computed on first use and cached per replay date.
+  // Alert status and decisions live in the case log, not here.
+  const AML_DAYS = [0, 30, 60, 90]; let amlDs; const amlRuns = new Map();
+  async function amlRun(days) {
+    if (!AML_DAYS.includes(days)) throw Object.assign(new Error('Replay date must be one of ' + AML_DAYS.join(', ') + ' days back'), { code: 400 });
+    amlDs ??= generateAml();
+    if (!amlRuns.has(days)) { const t0 = performance.now(), g = await new AmlGraph().load(amlDs), alerts = await runAml(g, amlDs.asOf - days * AML_DAY); amlRuns.set(days, { g, alerts, days, ms: Math.round(performance.now() - t0) }); }
+    return amlRuns.get(days);
+  }
+  // what the generator planted against what was found: misses and false alarms stay visible
+  function amlScore(run) {
+    const found = new Set(run.alerts.map(a => a.id)), idOf = t => amlAlertId(t.typology, t.key), truth = amlDs.truth, planted = truth.filter(t => !t.decoy), decoys = truth.filter(t => t.decoy), known = new Set(truth.map(idOf));
+    return { planted: planted.length, found: planted.filter(t => found.has(idOf(t))).length, missed: planted.filter(t => !found.has(idOf(t))).map(t => ({ typology: t.typology, note: t.note })),
+      decoys: decoys.length, decoysFlagged: decoys.filter(t => found.has(idOf(t))).map(t => ({ typology: t.typology, note: t.note })), unexplained: [...found].filter(id => !known.has(id)) };
+  }
   const llm = null;   // plug in an approved model here: async prompt => text. Output is rejected unless grounded in the facts.
   const state = { engine: cfg ? 'neo4j' : 'memory', ready: false, job: { state: 'idle', message: '' }, analysis: null, error: null, liveIds: new Set() };
   let graph;
@@ -143,6 +163,12 @@ export async function createApp({ forceMemory = false, quiet = false, messy = tr
     },
     'GET /api/dealers': async () => { needGraph(); state.dealers ??= analyseDealers(ds, new Map((await graph.pitScores()).map(r => [r.id, r.pit])), REVIEW_AT); return { ...state.dealers, asOf: ds.asOf }; },
     'GET /api/model': async () => describeModel({ target: describeTarget(cfg), auth, llm, messy, chain: cases.verify() }),
+    'GET /api/aml': async (req, url) => {
+      const run = await amlRun(+url.searchParams.get('days') || 0), states = cases.amlSummary();
+      return { days: run.days, ms: run.ms, asOf: amlDs.asOf - run.days * AML_DAY, replayDays: AML_DAYS, params: AML_P, chain: cases.verify(),
+        types: Object.entries(AML_TYPES).map(([id, t]) => ({ id, ...t })), stats: { customers: amlDs.customers.length, accounts: amlDs.accounts.length, transfers: amlDs.transfers.length },
+        alerts: (await run.g.listAlerts()).map(a => ({ ...a, status: states[a.id]?.status ?? 'open' })), score: amlScore(run) };
+    },
     'GET /api/mule': async () => ({ stats: mule.stats, params: mule.params, asOf: muleData.asOf, states: cases.muleSummary(), chain: cases.verify(),
       nets: mule.nets.map(n => ({ id: n.id, size: n.size, maxScore: n.maxScore, inboundTotal: n.inboundTotal, outboundTotal: n.outboundTotal, inboundSources: n.inboundSources, outboundDestinations: n.outboundDestinations, retainedPct: n.retainedPct, firstAt: n.firstAt, lastAt: n.lastAt, spanDays: n.spanDays, signals: [...new Set(n.accounts.flatMap(a => a.signals.filter(x => x.points > 0).map(x => x.key)))] })) }),
     'GET /api/identity': async () => ({ stats: resolution.stats, total: resolution.clusters.length, clusters: resolution.clusters.slice(0, 400), flagged: cases.flaggedClusters(), messy }),
@@ -186,6 +212,18 @@ export async function createApp({ forceMemory = false, quiet = false, messy = tr
           const out = await narrateMule(mulefacts(n, muleData.asOf), { generate: llm });
           cases.logSummary(cid, user, { provider: out.provider, factsHash: out.factsHash, grounded: out.grounding.ok, kind: 'str_draft' });
           return json(res, 200, out);
+        }
+      }
+      if ((m = url.pathname.match(/^\/api\/aml\/([^/]+)(\/review)?$/))) {
+        let id; try { id = decodeURIComponent(m[1]); } catch { return json(res, 400, { error: 'Bad alert id' }); }
+        const days = +url.searchParams.get('days') || 0, run = await amlRun(days), d = await run.g.alert(id);
+        if (!d) return json(res, 404, { error: 'Alert not found' });
+        const cid = 'AML:' + id, now_ = () => ({ state: cases.amlState(id), events: cases.forCase(cid), chain: cases.verify() });
+        if (!m[2] && req.method === 'GET') return json(res, 200, { ...d, ...now_(), cypher: AQ.DETECTIONS[d.alert.typology], params: AML_P, days });
+        if (m[2] && req.method === 'POST') {
+          const b = await body(req);
+          cases.amlReview(id, auth.userOf(req), b.action, b.reason, { typology: d.alert.typology, score: d.alert.score, total: d.alert.total ?? null });
+          return json(res, 200, now_());
         }
       }
       if (url.pathname === '/api/audit' && req.method === 'GET') {

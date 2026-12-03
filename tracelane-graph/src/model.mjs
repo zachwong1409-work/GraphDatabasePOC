@@ -4,6 +4,7 @@
 import { REVIEW_AT, HUB_LIMIT, MAX_FRAUD_HOPS, CLUSTER_HOPS, STRONG_REL, WEAK_REL, REL_LABEL, policy } from './decision.mjs';
 import { PARAMS as MULE } from './mule.mjs';
 import { DEALER_PARAMS as DEALER } from './dealers.mjs';
+import { P as AML_P, TYPOLOGIES as AML_TYPES } from './aml/detect.mjs';
 
 export function describeModel({ target, auth, llm, messy, chain, version = '2.0.0' }) {
   return {
@@ -20,6 +21,7 @@ export function describeModel({ target, auth, llm, messy, chain, version = '2.0.
       referAt: REVIEW_AT, strongLinks: STRONG_REL.map(r => REL_LABEL[r]), weakLinks: WEAK_REL.map(r => REL_LABEL[r]), hubLimit: HUB_LIMIT, policy
     },
     mule: { params: MULE, note: 'Each account is scored on how money moves through it. Accounts that pass money to each other, or share a device or phone, are grouped into one network case.' },
+    aml: { types: Object.entries(AML_TYPES).map(([id, t]) => ({ id, label: t.label, blurb: t.blurb })), params: AML_P, note: 'Seven rules run on a separate synthetic bank. Each alert shows the transfers or relationships behind it and a score from stated points. People review every alert; nothing is reported automatically.' },
     dealer: { params: DEALER, note: 'Compares each dealer with all other dealers. A prompt for a relationship review, not proof of wrongdoing.' },
     data: {
       used: ['Application fields (income, commitments, price, deposit, term)', 'Phone, device, bank account, address and employer identifiers, after entity resolution', 'Confirmed fraud outcomes with the date they were confirmed', 'For AML: account profiles and transfers'],
@@ -47,8 +49,10 @@ export function describeModel({ target, auth, llm, messy, chain, version = '2.0.
       'Thresholds and weights are starting values chosen by hand. They need tuning and independent validation on the lender’s own data before any real use.',
       'Weak links (address, employer) are discounted, and busy shared addresses and employers are ignored above ' + HUB_LIMIT + ' applications, to avoid flagging relatives and colleagues. This trade-off has not been measured on real data.',
       'No fairness testing across customer groups has been done. It is required before real use.',
+      'Typology thresholds (for example the reporting limit used for structuring) are synthetic settings and must be set from the bank’s own policy.',
+      'Sanctions and PEP screening here matches names on a synthetic list. It is not a screening product: no real watchlist, no transliteration or fuzzy matching, and a name match alone is not proof.',
       'Not yet independently reviewed or approved by a model-risk function.'
     ],
-    notDone: ['Single sign-on with the bank’s identity provider', 'Login and logout events in the audit log', 'Backup, retention and restore procedures for the case log', 'Penetration test', 'Load test at production volume', 'Live test of a self-hosted Neo4j with a private certificate authority']
+    notDone: ['Typology alerts run on the in-memory engine. The Cypher shown beside each alert is the version written for Aura in the earlier aml-graph build. It is shown for reference and is not executed in this app', 'Single sign-on with the bank’s identity provider', 'Login and logout events in the audit log', 'Backup, retention and restore procedures for the case log', 'Penetration test', 'Load test at production volume', 'Live test of a self-hosted Neo4j with a private certificate authority']
   };
 }

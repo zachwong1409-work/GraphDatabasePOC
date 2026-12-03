@@ -80,6 +80,7 @@ const ITEM = {
   dealers: { label: 'Dealers', href: '#/dealers', icon: '<path d="M3 9l1.5-4.5h11L17 9M3 9v7h14V9M3 9h14M8 16v-4h4v4"/>' },
   report: { label: 'Pilot report', href: '#/report', icon: '<path d="M4 16V9M10 16V4M16 16v-5"/>' },
   mule: { label: 'Mule networks', href: '#/mule', icon: '<circle cx="4" cy="10" r="2"/><circle cx="16" cy="5" r="2"/><circle cx="16" cy="15" r="2"/><circle cx="10" cy="10" r="2"/><path d="M6 10h2M12 9l2.5-3M12 11l2.5 3"/>' },
+  aml: { label: 'Typology alerts', href: '#/aml', icon: '<path d="M10 3 17.5 16h-15z"/><path d="M10 8.5v3.2M10 13.700v.1"/>' },
   identity: { label: 'Identity matching', href: '#/identity', icon: '<circle cx="6" cy="10" r="3.2"/><circle cx="14" cy="10" r="3.2"/>' },
   audit: { label: 'Audit log', href: '#/audit', icon: '<path d="M5 3.5h10v13H5z"/><path d="M8 8l1.2 1.2L12 6.6M8 13h4"/>' },
   model: { label: 'Model and controls', href: '#/model', icon: '<path d="M5 3.5h10v13H5z"/><path d="M8 7h4M8 10h4M8 13h2"/>' },
@@ -87,7 +88,7 @@ const ITEM = {
 };
 const APPS = [
   { id: 'loan', name: 'Loan approval', blurb: 'Catch fraud rings in loan applications and decide with the evidence in front of you.', items: ['loan', 'applications', 'check', 'dealers', 'report'] },
-  { id: 'aml', name: 'AML investigation', blurb: 'Find networks of mule accounts and draft suspicious transaction reports.', items: ['mule'] },
+  { id: 'aml', name: 'AML investigation', blurb: 'Find mule account networks and typology alerts (structuring, circular flow, sanctions, hidden ownership), and draft suspicious transaction reports.', items: ['mule', 'aml'] },
   { id: 'platform', name: 'Platform', blurb: 'Shared tools: identity matching, the audit log, the model description and the rules.', items: ['identity', 'audit', 'model', 'how'] }
 ];
 const LOCKED = new Set(['applications', 'mule']); // work queues: never hideable, so waiting work cannot be buried
@@ -116,7 +117,7 @@ navEl.addEventListener('change', e => {
   const v = e.target.dataset.vis; if (!v || LOCKED.has(v)) return;
   const h = new Set(pref('tl-hidden', [])); e.target.checked ? h.delete(v) : h.add(v); store.set('tl-hidden', JSON.stringify([...h]));
 });
-const routes = [[/^#\/loan$/, overview], [/^#\/start$/, start], [/^#\/applications$/, applications], [/^#\/app\/([\w-]+)$/, m => investigate(m[1])], [/^#\/check$/, check], [/^#\/model$/, model], [/^#\/dealers$/, dealers], [/^#\/mule$/, mule], [/^#\/mule\/(NET-\d+)$/, m => muleCase(m[1])], [/^#\/identity$/, identity], [/^#\/report$/, report], [/^#\/audit$/, audit], [/^#\/file\/([\w-]+)$/, m => caseFile(m[1])], [/^#\/how$/, how], [/^#?\/?$/, home]];
+const routes = [[/^#\/loan$/, overview], [/^#\/start$/, start], [/^#\/applications$/, applications], [/^#\/app\/([\w-]+)$/, m => investigate(m[1])], [/^#\/check$/, check], [/^#\/model$/, model], [/^#\/dealers$/, dealers], [/^#\/mule$/, mule], [/^#\/aml$/, amlAlerts], [/^#\/aml\/(.+)$/, m => amlCase(decodeURIComponent(m[1]))], [/^#\/mule\/(NET-\d+)$/, m => muleCase(m[1])], [/^#\/identity$/, identity], [/^#\/report$/, report], [/^#\/audit$/, audit], [/^#\/file\/([\w-]+)$/, m => caseFile(m[1])], [/^#\/how$/, how], [/^#?\/?$/, home]];
 async function route() {
   const h = location.hash || '#/', pathOnly = h.split('?')[0], cur = keyOf(pathOnly);
   S.cur = cur;
@@ -143,11 +144,12 @@ const shortcut = k => `<a class="sc2" href="${ITEM[k].href}"><span class="ic ${a
 async function home() {
   // each widget loads independently: one failure shows "unavailable" for that widget only, never a zero
   const get = p => api(p).catch(e => { if (e.signin) throw e; return null; });
-  const [o, list, m] = await Promise.all([get('/overview'), get('/applications?filter=saved&limit=60'), get('/mule')]);
+  const [o, list, m, al] = await Promise.all([get('/overview'), get('/applications?filter=saved&limit=60'), get('/mule'), get('/aml')]);
   if (list) { S.saved = list.rows; setBadge(); }
   const pending = list ? list.rows.filter(r => !isDone(r.id)) : null, awaiting = Object.values(S.cases).filter(c => c.status === 'pending_approval').length;
   const st = n => m?.states[n.id]?.status ?? 'open', b = o?.backtest, me = meUser();
   const muleOpen = m ? m.nets.filter(n => st(n) === 'open').length : null, muleEsc = m ? m.nets.filter(n => st(n) === 'escalated').length : null;
+  const amlOpen = al ? al.alerts.filter(a => a.status === 'open').length : null, escTotal = m && al ? muleEsc + al.alerts.filter(a => a.status === 'escalated').length : null;
   const tile = (label, v, sub, href, tip, hot) => `<div class="kpi"><div class="l">${label} ${info(tip)}</div><div class="v ${hot && v ? 'bad' : ''}">${v ?? '–'}</div><div class="s">${v === null ? 'unavailable right now' : `<a href="${href}">${sub} →</a>`}</div></div>`;
   const use = pref('tl-use', {}), DEF = ['applications', 'mule', 'report', 'check', 'dealers', 'identity'];
   const freq = [...new Set([...Object.keys(use).filter(k => ITEM[k] && appOf(k)).sort((a, c) => use[c] - use[a]), ...DEF])].slice(0, 6);
@@ -165,7 +167,8 @@ async function home() {
         ${tile('Applications to review', pending?.length ?? null, 'Open the queue', '#/applications', 'Approved by credit policy but referred by the graph. Each needs a decision.', true)}
         ${tile('Overrides awaiting approval', list ? awaiting : null, 'See applications', '#/applications', 'Decisions that go against the recommendation and need a second person to approve.', true)}
         ${tile('Mule cases open', muleOpen, 'Open networks', '#/mule', 'Network cases with no decision yet.', true)}
-        ${tile('Escalated, not filed', muleEsc, 'Review escalations', '#/mule', 'Mule cases escalated by an analyst and waiting for an approver to mark the report as filed.', true)}</div></div></section>
+        ${tile('Typology alerts open', amlOpen, 'Open alerts', '#/aml', 'Structuring, circular flow, layering, mule account, sanctions, hidden ownership and shared-identifier alerts with no decision yet.', true)}
+        ${tile('Escalated, not filed', escTotal, 'Review escalations', '#/mule', 'Mule cases and typology alerts escalated by an analyst and waiting for an approver to mark the report as filed.', true)}</div></div></section>
       <section class="card"><header><h2>Replay on the demo data ${info('Each application is scored using only what was known on its day. Of the fraudulent applications that passed credit policy, this is what the graph would have done. The data is synthetic, so this shows the mechanics, not real accuracy.')}</h2><span class="grow"></span><a class="more" href="#/report">Pilot report</a></header><div class="body">${b ? `
         <div class="stats3"><div><div class="v">${pct(b.recall)}</div><div class="l">caught on day one</div></div><div><div class="v">${b.caughtByGraph}<small> of ${b.fraudPassedRules}</small></div><div class="l">fraud referred</div></div><div><div class="v">${b.falseReferrals}</div><div class="l">false referrals</div></div></div>
         <div class="split" role="img" aria-label="Caught ${b.caughtByGraph}, first in ring ${early}, lone fraud ${lone}"><div style="background:var(--accent);flex:${b.caughtByGraph}">${b.caughtByGraph}</div><div style="background:var(--split-early);flex:${early}">${early}</div><div style="background:var(--split-lone);color:var(--ink);flex:${lone}">${lone}</div></div>
@@ -365,7 +368,7 @@ function decisionCard(v) {
 }
 
 /* ------------------------------------------------------------------ case workspace */
-const EVT = { decision: e => `${DECIDED[e.decision] ?? e.decision}${e.final ? '' : ' (override proposed)'}`, approval: e => e.decision === 'approved' ? 'Override approved' : 'Override rejected', reopen: () => 'Reopened', resolution_flag: () => 'Match flagged', summary: e => e.snapshot?.kind === 'str_draft' ? 'Report draft generated' : 'Summary drafted', mule_review: e => ({ escalate: 'Escalated for reporting', dismiss: 'Dismissed', file: 'Marked as filed', reopen: 'Reopened' }[e.decision] ?? e.decision) };
+const EVT = { decision: e => `${DECIDED[e.decision] ?? e.decision}${e.final ? '' : ' (override proposed)'}`, approval: e => e.decision === 'approved' ? 'Override approved' : 'Override rejected', reopen: () => 'Reopened', resolution_flag: () => 'Match flagged', summary: e => e.snapshot?.kind === 'str_draft' ? 'Report draft generated' : 'Summary drafted', aml_review: e => ({ escalate: 'Alert escalated', dismiss: 'Alert dismissed', file: 'Marked as filed', reopen: 'Reopened' }[e.decision] ?? e.decision), mule_review: e => ({ escalate: 'Escalated for reporting', dismiss: 'Dismissed', file: 'Marked as filed', reopen: 'Reopened' }[e.decision] ?? e.decision) };
 function activityHTML(events, hashes) {
   return events.length ? `<ol class="activity">${[...events].reverse().map(e => `<li><b>${esc(EVT[e.type](e))}</b> <span class="muted">${esc(e.by.name)} · ${ago(e.at)}${hashes ? ` · #${e.seq} ${esc(e.hash.slice(0, 10))}` : ''}</span>${e.reason ? `<p>${esc(e.reason)}</p>` : ''}</li>`).join('')}</ol>` : '<p class="muted" style="margin:0">No activity yet.</p>';
 }
@@ -588,7 +591,7 @@ async function report() {
 async function audit() {
   const j = await api('/audit?limit=200');
   main.innerHTML = `<div class="pagehead"><div><h1>Audit log ${info('Every decision, override, approval and reopening, newest first. Each record includes the hash of the one before it; if anyone edits or removes a record, verification fails from that point.')}</h1><p class="sub">${j.total} records ${chainBadge(j.chain)}</p></div></div>
-    ${j.events.length ? `<div class="tablewrap"><table class="dense"><thead><tr><th scope="col"><span>#</span></th><th scope="col"><span>Time</span></th><th scope="col"><span>Case</span></th><th scope="col"><span>Event</span></th><th scope="col"><span>By</span></th><th scope="col"><span>Reason</span></th><th scope="col"><span>Hash</span></th></tr></thead><tbody>${j.events.map(e => `<tr><td>${e.seq}</td><td>${ago(e.at)}</td><td>${e.caseId.startsWith('MULE:') ? `<a href="#/mule/${esc(e.caseId.slice(5))}">${esc(e.caseId.slice(5))}</a>` : e.caseId.startsWith('ENT:') ? `<a href="#/identity">${esc(e.caseId.slice(4, 30))}</a>` : `<a href="#/app/${esc(e.caseId)}">${esc(e.caseId)}</a>`}</td><td>${esc(EVT[e.type](e))}</td><td>${esc(e.by.name)}<br><span class="muted">${roleName(e.by.role)}</span></td><td>${esc(e.reason || '–')}</td><td><code>${esc(e.hash.slice(0, 10))}</code></td></tr>`).join('')}</tbody></table></div>` : '<div class="card"><div class="empty muted">No decisions recorded yet. Open a case and decide.</div></div>'}`;
+    ${j.events.length ? `<div class="tablewrap"><table class="dense"><thead><tr><th scope="col"><span>#</span></th><th scope="col"><span>Time</span></th><th scope="col"><span>Case</span></th><th scope="col"><span>Event</span></th><th scope="col"><span>By</span></th><th scope="col"><span>Reason</span></th><th scope="col"><span>Hash</span></th></tr></thead><tbody>${j.events.map(e => `<tr><td>${e.seq}</td><td>${ago(e.at)}</td><td>${e.caseId.startsWith('MULE:') ? `<a href="#/mule/${esc(e.caseId.slice(5))}">${esc(e.caseId.slice(5))}</a>` : e.caseId.startsWith('AML:') ? `<a href="#/aml/${encodeURIComponent(e.caseId.slice(4))}">${esc(e.caseId.slice(4, 34))}</a>` : e.caseId.startsWith('ENT:') ? `<a href="#/identity">${esc(e.caseId.slice(4, 30))}</a>` : `<a href="#/app/${esc(e.caseId)}">${esc(e.caseId)}</a>`}</td><td>${esc(EVT[e.type](e))}</td><td>${esc(e.by.name)}<br><span class="muted">${roleName(e.by.role)}</span></td><td>${esc(e.reason || '–')}</td><td><code>${esc(e.hash.slice(0, 10))}</code></td></tr>`).join('')}</tbody></table></div>` : '<div class="card"><div class="empty muted">No decisions recorded yet. Open a case and decide.</div></div>'}`;
 }
 
 /* ------------------------------------------------------------------ case file (printable) */
@@ -722,6 +725,91 @@ async function muleCase(id) {
 }
 
 
+/* ------------------------------------------------------------------ typology alerts (AML) */
+const SEV = { high: ['fraud', 'High'], medium: ['refer', 'Medium'], low: ['decline', 'Low'] };
+const sevChip = a => `<span class="chip ${SEV[a.severity][0]}">${SEV[a.severity][1]} · ${a.score}</span>`;
+const amlMetric = a => a.total != null ? myr(a.total) : a.typology === 'sanctions' ? (a.hops === 0 ? 'Direct name match' : 'Shared phone or device') : a.typology === 'hidden_ownership' ? `${Math.round(a.effective * 100)}% owned` : `${a.count} customers`;
+const aq = days => days ? `?days=${days}` : '';
+async function amlAlerts() {
+  const q = new URLSearchParams(location.hash.split('?')[1] ?? ''), days = +q.get('days') || 0, typ = q.get('type') || '';
+  const j = await api('/aml?days=' + days), sc = j.score, T = Object.fromEntries(j.types.map(t => [t.id, t]));
+  const rows = j.alerts.filter(a => !typ || a.typology === typ), open = j.alerts.filter(a => a.status === 'open').length;
+  main.innerHTML = `<div class="pagehead"><div><h1>Typology alerts ${info('Seven money-laundering and risk patterns found in a synthetic bank: structuring, circular flow, layering chains, mule accounts, sanctions exposure, hidden ownership and shared phones or devices. Each alert shows the evidence behind it. A person reviews every one.')}</h1><p class="sub">Synthetic bank · ${j.stats.customers.toLocaleString()} customers · ${j.stats.transfers.toLocaleString()} transfers · judged as of ${day(j.asOf)} · ${chainBadge(j.chain)}</p></div>
+      <label class="muted" style="display:flex;align-items:center;gap:8px;font-size:13px">Judge as of <select id="amldays" aria-label="Judge as of">${j.replayDays.map(d => `<option value="${d}"${d === days ? ' selected' : ''}>${d ? d + ' days ago' : 'Today'}</option>`).join('')}</select> ${info('Replays the rules using only what was known on that date. Activity and watchlist entries from later are not counted.')}</label></div>
+    <div class="kpis4"><div class="kpi"><div class="l">Alerts ${info('Open means no decision yet.')}</div><div class="v ${open ? 'bad' : ''}">${j.alerts.length}</div><div class="s">${open} open</div></div>
+      <div class="kpi"><div class="l">Planted patterns found ${info('The demo bank was written by us with patterns planted in it, so we can check the rules find them. When judging as of an earlier date, later patterns are not expected yet.')}</div><div class="v">${sc.found} / ${sc.planted}</div><div class="s">${days ? 'later activity not yet visible' : 'misses are listed below if any'}</div></div>
+      <div class="kpi"><div class="l">Look-alikes wrongly flagged ${info('Ordinary-looking cases built to resemble each pattern, such as a busy shop or a family sharing a phone. They should not alert.')}</div><div class="v ${sc.decoysFlagged.length ? 'bad' : ''}">${sc.decoysFlagged.length}</div><div class="s">of ${sc.decoys} decoys</div></div>
+      <div class="kpi"><div class="l">Alerts on ordinary customers</div><div class="v ${sc.unexplained.length ? 'bad' : ''}">${sc.unexplained.length}</div><div class="s">not in the planted set</div></div></div>
+    ${sc.missed.length && !days ? `<section class="card" style="margin-bottom:14px"><div class="body"><b>Planted but not found:</b> ${sc.missed.map(m => esc(T[m.typology].label + (m.note ? ' (' + m.note + ')' : ''))).join('; ')}</div></section>` : ''}
+    <div class="toolbar chips2" role="group" aria-label="Filter by pattern"><a class="pill${typ ? '' : ' on'}" href="#/aml${aq(days)}">All</a>${j.types.map(t => `<a class="pill${typ === t.id ? ' on' : ''}" href="#/aml?type=${t.id}${days ? '&days=' + days : ''}">${esc(t.label)}</a>`).join('')}</div>
+    ${rows.length ? `<div class="tablewrap"><table class="dense"><thead><tr><th scope="col"><span>Score</span></th><th scope="col"><span>Pattern</span></th><th scope="col"><span>What was found</span></th><th scope="col"><span>Size</span></th><th scope="col"><span>Status</span></th></tr></thead><tbody>${rows.map(a => `<tr class="click" data-go="${encodeURIComponent(a.id)}"><td>${sevChip(a)}</td><td><a href="#/aml/${encodeURIComponent(a.id)}${aq(days)}"><b>${esc(T[a.typology].label)}</b></a><br><span class="muted">${esc(a.owners.join(', ') || a.key)}</span></td><td>${esc(a.summary)}</td><td>${esc(amlMetric(a))}</td><td>${mchip(a.status)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="panel empty muted">No alerts for this filter and date.</div>'}
+    <p class="tbl-note">Synthetic data. The reporting limit and other thresholds are demo settings, not a bank’s policy. Screening matches names on a synthetic list only.</p>`;
+  main.querySelectorAll('[data-go]').forEach(r => r.onclick = e => { if (!e.target.closest('a')) location.hash = '#/aml/' + r.dataset.go + aq(days); });
+  document.querySelector('#amldays').onchange = e => { const d = +e.target.value; location.hash = '#/aml' + (typ || d ? '?' : '') + [typ ? 'type=' + typ : '', d ? 'days=' + d : ''].filter(Boolean).join('&'); };
+}
+
+// Circular layouts for the evidence: accounts and transfers, or customers, ownership and shared identifiers.
+const svgText = (x, y, t, o = '') => `<text x="${x}" y="${y}" text-anchor="middle" font-size="11" ${o}>${esc(t)}</text>`;
+const AML_TONE = n => n.kind === 'cash' ? ['var(--muted)', 'var(--surface)', '3 2'] : n.type === 'listed' ? ['var(--fraud)', 'color-mix(in srgb,var(--fraud) 12%,var(--surface))', '4 2'] : n.type === 'identifier' ? ['var(--muted)', 'var(--surface)', '3 2'] : (n.risk === 'high' || n.flag === 'risk') ? ['var(--fraud)', 'color-mix(in srgb,var(--fraud) 12%,var(--surface))', ''] : (n.pep || n.flag === 'pep') ? ['var(--refer-fill)', 'color-mix(in srgb,var(--refer-fill) 16%,var(--surface))', ''] : ['var(--accent)', 'var(--surface)', ''];
+function amlGraphSVG(nodes, edges, mode) {
+  const W = 640, H = mode === 'money' ? 380 : 400, cx = W / 2, cy = H / 2, R = Math.min(W, H) / 2 - (mode === 'money' ? 60 : 70), k = mode === 'money' ? 1.25 : 1.3;
+  const order = mode === 'money' ? [...new Set(edges.flatMap(e => [e.source, e.target]))] : nodes.map(n => n.id);
+  const pos = new Map(order.map((id, i) => { const t = (i / order.length) * 2 * Math.PI - Math.PI / 2; return [id, { x: cx + R * k * Math.cos(t), y: cy + R * Math.sin(t) }]; }));
+  const pairs = new Map(), size = new Map(), key = e => [e.source, e.target].sort().join('|');
+  for (const e of edges) size.set(key(e), (size.get(key(e)) ?? 0) + 1);
+  const paths = edges.map(e => {
+    const a = pos.get(e.source), b = pos.get(e.target); if (!a || !b) return '';
+    const n = pairs.get(key(e)) ?? 0; pairs.set(key(e), n + 1);
+    const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len, off = mode === 'money' ? 14 + n * 14 : 0;
+    const x1 = a.x + ux * 22, y1 = a.y + uy * 22, x2 = b.x - ux * 24, y2 = b.y - uy * 24, mx = (x1 + x2) / 2 - uy * off, my = (y1 + y2) / 2 + ux * off;
+    const text = mode === 'money' ? (edges.length <= 14 && size.get(key(e)) <= 3 ? (e.amount >= 1000 ? (e.amount / 1000).toFixed(1) + 'k' : String(Math.round(e.amount))) : '') : e.label;
+    return `<path d="M${x1} ${y1} Q${mx} ${my} ${x2} ${y2}" fill="none" stroke="var(--accent)" stroke-width="1.6" opacity=".8" marker-end="url(#aah)"/>${text ? svgText((x1 + 2 * mx + x2) / 4, (y1 + 2 * my + y2) / 4 - (mode === 'money' ? 0 : 4), text, 'font-weight="650" fill="var(--ink)" stroke="var(--surface2)" stroke-width="3" paint-order="stroke"') : ''}`;
+  }).join('');
+  const dots = nodes.map(n => {
+    const p = pos.get(n.id); if (!p) return '';
+    const [stroke, fill, dash] = AML_TONE(n), box = n.type === 'company' || n.type === 'listed', tag = mode === 'money' ? (n.kind === 'cash' ? 'CASH' : n.id.replace('AC-', '')) : ({ person: 'P', company: 'Co', listed: n.sub === 'PEP' ? 'PEP' : 'SAN', identifier: n.sub === 'device' ? 'dev' : n.sub === 'phone' ? 'tel' : 'adr' })[n.type];
+    const sub = mode === 'money' ? (n.kind === 'cash' ? '' : (n.owner ?? '').slice(0, 18)) : (n.name.length > 24 ? n.name.slice(0, 23) + '…' : n.name);
+    const shape = box ? `<rect x="-18" y="-15" width="36" height="30" rx="5" fill="${fill}" stroke="${stroke}" stroke-width="2"${dash ? ` stroke-dasharray="${dash}"` : ''}/>` : `<circle r="${n.type === 'identifier' ? 13 : 17}" fill="${fill}" stroke="${stroke}" stroke-width="2"${dash ? ` stroke-dasharray="${dash}"` : ''}/>`;
+    return `<g transform="translate(${p.x} ${p.y})">${shape}${svgText(0, 4, tag, 'font-weight="600" fill="var(--ink)"')}${sub ? svgText(0, 33, sub, 'fill="var(--muted)"') : ''}</g>`;
+  }).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${mode === 'money' ? 'Transfers between the accounts in this alert' : 'Relationships between the parties in this alert'}" style="width:100%;height:auto;display:block;background:var(--surface2);border-radius:10px"><defs><marker id="aah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 8 4 0 8z" fill="var(--accent)"/></marker></defs>${paths}${dots}</svg>`;
+}
+async function amlCase(id) {
+  const q = new URLSearchParams(location.hash.split('?')[1] ?? ''), days = +q.get('days') || 0, enc = encodeURIComponent(id);
+  const d = await api(`/aml/${enc}${aq(days)}`), a = d.alert, me = meUser(), money = !d.network, label = (nodes, i) => { const n = nodes.find(x => x.id === i); return !n ? i : n.kind === 'cash' ? 'Cash deposits' : `${n.owner ?? '?'} (${n.id})`; };
+  const typeLabel = { structuring: 'Structuring', cycle: 'Circular flow', layering: 'Layering chain', mule: 'Mule account', sanctions: 'Sanctions exposure', hidden_ownership: 'Hidden ownership', id_ring: 'Shared identifier ring' }[a.typology];
+  crumb(`<a href="#/aml${aq(days)}">Typology alerts</a> / <b>${esc(typeLabel)}</b>`);
+  main.innerHTML = `<div class="pagehead"><div><h1>${esc(typeLabel)} <span id="mstate">${mchip(d.state.status)}</span></h1><p class="sub">${esc(a.id)} · judged as of ${day(a.asOf)} · ${chainBadge(d.chain)}</p></div></div>
+    <div class="dash"><div class="left">
+      <section class="card"><header><h2>What was found ${info('A plain statement of the rule that fired. Every point in the score comes from this evidence.')}</h2><span class="grow"></span>${sevChip(a)}</header><div class="body"><p style="margin:0 0 8px">${esc(a.summary)}</p>${a.highRisk ? '<p class="muted" style="margin:0">A high-risk or politically exposed owner is involved (+10 points).</p>' : ''}</div></section>
+      <section class="card"><header><h2>${money ? 'Money trail' : 'Connections'} ${info(money ? 'Accounts in a circle, transfers as arrows with amounts. Red outlines are high-risk owners, amber politically exposed, dashed is cash.' : 'Persons are circles, companies squares. Dashed red is a watchlist entry, dashed grey a phone, device or address.')}</h2></header><div class="body">${amlGraphSVG(money ? d.nodes : d.network.nodes, money ? d.edges : d.network.edges, money ? 'money' : 'net')}</div></section>
+      <section class="card"><header><h2>${money ? d.edges.length + ' transfers' : d.network.nodes.length + ' parties'}</h2></header><div class="tablewrap flat"><table class="dense">${money
+        ? `<thead><tr><th scope="col"><span>When</span></th><th scope="col"><span>From</span></th><th scope="col"><span>To</span></th><th class="r" scope="col"><span>Amount</span></th></tr></thead><tbody>${d.edges.map(e => `<tr><td>${ago(e.at)}</td><td>${esc(label(d.nodes, e.source))}</td><td>${esc(label(d.nodes, e.target))}</td><td class="r">${myr(e.amount)}</td></tr>`).join('')}</tbody>`
+        : `<thead><tr><th scope="col"><span>Name</span></th><th scope="col"><span>Type</span></th><th scope="col"><span>Detail</span></th></tr></thead><tbody>${d.network.nodes.map(n => `<tr><td>${esc(n.name)}</td><td>${({ person: 'Customer', company: 'Company', listed: 'Watchlist', identifier: 'Identifier' })[n.type]}</td><td>${esc(n.sub || '')}</td></tr>`).join('')}</tbody>`}</table></div></section></div>
+    <div class="right">
+      <section class="card"><header><h2>Review ${info('An analyst escalates or dismisses with a reason. A different approver then marks an escalated alert as filed. Everything is written to the audit log.')}</h2></header><div class="body" id="mdecide"></div></section>
+      <section class="card"><header><h2>Activity</h2></header><div class="body" id="mact"></div></section>
+      <section class="card"><header><h2>How it was found ${info('The rule behind this alert, as the Neo4j query written for it in the earlier build. It is shown for reference; this app runs the same rule in memory.')}</h2></header><div class="body"><details><summary>Show the Cypher</summary><pre>${esc(d.cypher)}</pre><pre>${esc(JSON.stringify(d.params, null, 1))}</pre></details></div></section></div></div>`;
+  const post = (act, body) => api(`/aml/${enc}/review${aq(days)}`, { method: 'POST', body: JSON.stringify({ action: act, ...body }) });
+  const paint = cs => {
+    const st = cs.state, el = document.querySelector('#mdecide');
+    document.querySelector('#mstate').innerHTML = mchip(st.status);
+    document.querySelector('#mact').innerHTML = activityHTML(cs.events, true);
+    const canFile = me && me.role === 'approver' && st.by && st.by.id !== me.id, canReopen = me && (me.role === 'approver' || st.by?.id === me.id);
+    const run = (text, ok, act) => ask({ text, required: true, ok, run: reason => post(act, { reason }) }, r => { toast('Saved to the audit log'); paint(r); });
+    el.innerHTML = st.status === 'open' ? '<p class="muted" style="margin-top:0">No decision yet.</p><div class="actions"><button type="button" data-a="escalate">Escalate for reporting</button><button type="button" class="ghost" data-a="dismiss">Dismiss</button></div>'
+      : `<p style="margin-top:0">${st.status === 'escalated' ? 'Escalated' : st.status === 'dismissed' ? 'Dismissed' : 'Filed'} by <b>${esc((st.filedBy ?? st.by).name)}</b>${st.reason ? `: ${esc(st.reason)}` : ''}</p><div class="actions">${st.status === 'escalated' ? (canFile ? '<button type="button" data-a="file">Mark as filed</button>' : '<span class="muted">Waiting for a different approver to mark it as filed.</span>') : ''}${st.status !== 'filed' && canReopen ? '<button type="button" class="ghost" data-a="reopen">Reopen</button>' : ''}</div>`;
+    el.querySelectorAll('[data-a]').forEach(b => b.onclick = () => {
+      const x = b.dataset.a;
+      if (x === 'escalate') run('Say why this should be reported. This goes in the audit log.', 'Escalate', x);
+      else if (x === 'dismiss') run('Say why this is not suspicious (for example, a verified business pattern). This goes in the audit log.', 'Dismiss', x);
+      else if (x === 'reopen') run('Say why this should be reopened.', 'Reopen', x);
+      else post('file', {}).then(r => { toast('Saved to the audit log'); paint(r); }).catch(e => toast(e.message));
+    });
+  };
+  paint(d);
+}
+
 /* ------------------------------------------------------------------ dealer concentration */
 const DLEVEL = { review: ['fraud', 'Review'], watch: ['refer', 'Watch'], normal: ['decline', 'No signal'] };
 async function dealers() {
@@ -774,6 +862,8 @@ async function model() {
     <section class="card" style="margin-top:14px"><header><h2>Loan decisions ${info('Credit policy decides approve or decline. The graph can only add a referral; it can never turn a decline into an approval.')}</h2></header><div class="body">${list(m.loan.stages)}
       <div class="tablewrap flat"><table class="dense"><thead><tr><th scope="col"><span>Graph signal</span></th><th scope="col"><span>How it scores</span></th></tr></thead><tbody>${m.loan.scoring.map(s => `<tr><td><b>${esc(s.rule)}</b></td><td>${esc(s.detail)}</td></tr>`).join('')}</tbody></table></div>
       <p class="muted" style="margin:8px 0 0">Referral at ${m.loan.referAt}. Strong links: ${m.loan.strongLinks.join(', ')}. Weak links: ${m.loan.weakLinks.join(', ')}.</p></div></section>
+    <section class="card" style="margin-top:14px"><header><h2>Typology alerts ${info('Rules for money-laundering and risk patterns. Thresholds are shown so a reviewer can see exactly what fires an alert.')}</h2></header><div class="body"><p style="margin:0 0 8px">${esc(m.aml.note)}</p>
+      <div class="tablewrap flat"><table class="dense"><thead><tr><th scope="col"><span>Pattern</span></th><th scope="col"><span>What it looks for</span></th></tr></thead><tbody>${m.aml.types.map(t => `<tr><td><b>${esc(t.label)}</b></td><td>${esc(t.blurb)}</td></tr>`).join('')}</tbody></table></div></div></section>
     <div class="dash2" style="margin-top:14px"><section class="card"><header><h2>Data</h2></header><div class="body"><h4 class="mini">Used</h4>${list(m.data.used)}<h4 class="mini">Not used</h4>${list(m.data.notUsed)}<p style="margin:8px 0 0">${esc(m.data.timeRule)}</p><p style="margin:8px 0 0">${esc(m.data.identityMatching)}</p></div></section>
       <section class="card"><header><h2>AI drafting</h2></header><div class="body"><p style="margin:0 0 8px">${esc(m.ai.role)}</p><p style="margin:0 0 8px"><b>${esc(m.ai.engine)}</b></p><p style="margin:0">${esc(m.ai.guard)}</p></div></section></div>
     <section class="card" style="margin-top:14px"><header><h2>What has not been proven</h2></header><div class="body">${list(m.limits)}<h4 class="mini">Not yet done for a bank deployment</h4>${list(m.notDone)}</div></section>`;

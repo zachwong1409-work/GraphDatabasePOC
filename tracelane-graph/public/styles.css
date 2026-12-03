@@ -515,3 +515,9 @@ tr.click{cursor:pointer}tr.click:hover{background:var(--line2)}
   .navgroup{display:contents}.grp,.navcust,.navnote,.navedit small{display:none}.grpitems{flex-direction:row;margin:0}
   .banner,.step{flex-wrap:wrap}
 }
+/* typology alerts */
+.chips2{flex-wrap:wrap;gap:6px}
+.pill{padding:5px 12px;border:1px solid var(--line);border-radius:99px;font-size:13px;font-weight:560;color:var(--muted);text-decoration:none;background:var(--surface)}
+.pill:hover{color:var(--ink)}.pill.on{background:var(--accent-soft);color:var(--accent-ink);border-color:transparent}
+.pill:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.tablewrap tr.click{cursor:pointer}.tablewrap tr.click:hover{background:var(--surface2)}

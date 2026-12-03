@@ -92,11 +92,12 @@ export class CaseLog {
     return this.#append({ caseId: id, type: 'summary', decision: null, final: true, override: false, by: who(user), reason: '', snapshot: info });
   }
 
-  // Mule / AML network cases (caseId 'MULE:NET-001'). An analyst escalates or dismisses; only a different approver can
-  // mark an escalated case as filed. Dismissing needs a reason because it is the decision that is hardest to defend later.
-  muleState(netId) {
+  // Review cases for mule networks (caseId 'MULE:NET-001') and AML typology alerts (caseId 'AML:<alert id>'). An analyst
+  // escalates or dismisses; only a different approver can mark an escalated case as filed. Dismissing needs a reason because
+  // it is the decision that is hardest to defend later.
+  reviewState(prefix, type, id) {
     let s = { status: 'open', by: null, at: null, reason: '', filedBy: null };
-    for (const e of this.forCase('MULE:' + netId)) if (e.type === 'mule_review') {
+    for (const e of this.forCase(prefix + id)) if (e.type === type) {
       if (e.decision === 'escalate') s = { status: 'escalated', by: e.by, at: e.at, reason: e.reason, filedBy: null };
       else if (e.decision === 'dismiss') s = { status: 'dismissed', by: e.by, at: e.at, reason: e.reason, filedBy: null };
       else if (e.decision === 'file') s = { ...s, status: 'filed', filedBy: e.by, at: e.at };
@@ -104,28 +105,34 @@ export class CaseLog {
     }
     return s;
   }
-  muleReview(netId, user, action, reason, snapshot = null) {
+  #review(prefix, type, id, user, action, reason, snapshot, noun) {
     if (!user) throw err(401, 'Choose who you are acting as');
-    const s = this.muleState(netId), text = String(reason ?? '').trim().slice(0, 500);
+    const s = this.reviewState(prefix, type, id), text = String(reason ?? '').trim().slice(0, 500);
     if (action === 'escalate' || action === 'dismiss') {
-      if (s.status !== 'open') throw err(409, 'This network already has a decision. Reopen it first.');
+      if (s.status !== 'open') throw err(409, `This ${noun} already has a decision. Reopen it first.`);
       if (text.length < 10) throw err(400, 'Give a reason of at least 10 characters');
     } else if (action === 'file') {
-      if (s.status !== 'escalated') throw err(409, 'Only an escalated network can be marked as filed');
+      if (s.status !== 'escalated') throw err(409, `Only an escalated ${noun} can be marked as filed`);
       if (user.role !== 'approver') throw err(403, 'Only an approver can mark a report as filed');
       if (user.id === s.by.id) throw err(403, 'The person who escalated it cannot also approve filing');
     } else if (action === 'reopen') {
-      if (s.status === 'open') throw err(409, 'This network is already open');
+      if (s.status === 'open') throw err(409, `This ${noun} is already open`);
       if (s.status === 'filed') throw err(409, 'A filed report cannot be reopened here');
       if (user.role !== 'approver' && s.by.id !== user.id) throw err(403, 'Only the person who decided, or an approver, can reopen');
       if (text.length < 5) throw err(400, 'Give a reason for reopening');
     } else throw err(400, 'Action must be escalate, dismiss, file or reopen');
-    return this.#append({ caseId: 'MULE:' + netId, type: 'mule_review', decision: action, final: true, override: false, by: who(user), reason: text, snapshot });
+    return this.#append({ caseId: prefix + id, type, decision: action, final: true, override: false, by: who(user), reason: text, snapshot });
   }
-  muleSummary() {
-    const out = {}; for (const id of new Set(this.events.filter(e => e.caseId.startsWith('MULE:')).map(e => e.caseId.slice(5)))) out[id] = this.muleState(id);
+  reviewSummary(prefix, type) {
+    const out = {}; for (const id of new Set(this.events.filter(e => e.caseId.startsWith(prefix) && e.type === type).map(e => e.caseId.slice(prefix.length)))) out[id] = this.reviewState(prefix, type, id);
     return out;
   }
+  muleState(netId) { return this.reviewState('MULE:', 'mule_review', netId); }
+  muleReview(netId, user, action, reason, snapshot = null) { return this.#review('MULE:', 'mule_review', netId, user, action, reason, snapshot, 'network'); }
+  muleSummary() { return this.reviewSummary('MULE:', 'mule_review'); }
+  amlState(alertId) { return this.reviewState('AML:', 'aml_review', alertId); }
+  amlReview(alertId, user, action, reason, snapshot = null) { return this.#review('AML:', 'aml_review', alertId, user, action, reason, snapshot, 'alert'); }
+  amlSummary() { return this.reviewSummary('AML:', 'aml_review'); }
 
   // An analyst disputes an entity-resolution merge. Recorded for audit; applied when the data is next resolved.
   flag(clusterId, user, reason) {
