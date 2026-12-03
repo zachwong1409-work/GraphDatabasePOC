@@ -5,21 +5,34 @@ import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generate } from './gen.mjs';
 import { MemoryGraph } from './memory.mjs';
-import { Neo4jGraph, auraConfig } from './neo4j.mjs';
+import { Neo4jGraph, auraConfig, describeTarget } from './neo4j.mjs';
+import { Auth } from './auth.mjs';
+import { describeModel } from './model.mjs';
 import { SqlBaseline, SQL_TEXT } from './sqlbaseline.mjs';
-import { assess, runAnalysis } from './analysis.mjs';
+import { assess, runAnalysis, sweep } from './analysis.mjs';
 import { REVIEW_AT, HUB_LIMIT, policy } from './decision.mjs';
+import { CaseLog } from './cases.mjs';
+import { addNoise } from './noise.mjs';
+import { resolveDataset, mkEntity } from './resolve.mjs';
+import { factsFor, narrate } from './narrative.mjs';
+import { analyseDealers } from './dealers.mjs';
+import { generateMule, analyseMule, mulefacts, narrateMule } from './mule.mjs';
 import * as Q from './cypher.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const cachePath = join(root, 'data', 'analysis.json');
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 
-export async function createApp({ forceMemory = false, quiet = false } = {}) {
-  const ds = generate();
+export async function createApp({ forceMemory = false, quiet = false, messy = true, casesPath = join(root, 'data', 'cases.jsonl'), auth = Auth.fromEnv(process.env, join(root, 'data', 'users.json')) } = {}) {
+  // The portfolio is written the way a real lender's data is (mixed formats, abbreviations, typos); entity resolution
+  // cleans it before it reaches the graph and the SQL baseline.
+  const generated = generate(), { ds, report: resolution, resolve } = resolveDataset(messy ? addNoise(generated) : generated);
   const byId = new Map(ds.apps.map(a => [a.id, a]));
   const sql = new SqlBaseline().load(ds);
   const cfg = forceMemory ? null : auraConfig();
+  const cases = new CaseLog(casesPath);
+  const muleData = generateMule(ds.asOf), mule = analyseMule(muleData), netById = new Map(mule.nets.map(n => [n.id, n]));
+  const llm = null;   // plug in an approved model here: async prompt => text. Output is rejected unless grounded in the facts.
   const state = { engine: cfg ? 'neo4j' : 'memory', ready: false, job: { state: 'idle', message: '' }, analysis: null, error: null, liveIds: new Set() };
   let graph;
   const log = (...a) => { if (!quiet) console.log(...a); };
@@ -29,6 +42,7 @@ export async function createApp({ forceMemory = false, quiet = false } = {}) {
     state.job = { state: 'running', message: 'Scoring connected applications…' };
     const out = await runAnalysis(graph, ds, { onProgress: (n, total) => { state.job.message = `Scoring connected applications ${n}/${total}`; } });
     state.analysis = { backtest: out.backtest, rings: out.rings, generatedAt: new Date().toISOString() };
+    state.sweep = null; state.dealers = null;
     if (state.engine === 'neo4j') { await mkdir(join(root, 'data'), { recursive: true }); await writeFile(cachePath, JSON.stringify(state.analysis)); }
     state.job = { state: 'done', message: 'Ready' };
   }
@@ -55,7 +69,10 @@ export async function createApp({ forceMemory = false, quiet = false } = {}) {
   }
 
   const now = () => new Date().toISOString();
-  const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
+  // Browser protections on every response: no inline script, no framing, no sniffing, no referrer leakage.
+  const SEC = { 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'Cross-Origin-Opener-Policy': 'same-origin' };
+  const json = (res, code, body) => { res.writeHead(code, { ...SEC, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
   const body = req => new Promise((ok, no) => { let s = ''; req.on('data', c => { s += c; if (s.length > 1e5) no(new Error('Request too large')); }); req.on('end', () => { try { ok(s ? JSON.parse(s) : {}); } catch { no(new Error('Invalid JSON')); } }); });
   const needGraph = () => { if (!graph) throw Object.assign(new Error(state.error ?? 'Graph engine unavailable'), { code: 503 }); if (!state.ready) throw Object.assign(new Error('The graph is empty. Load the demo data first.'), { code: 409 }); };
 
@@ -85,28 +102,32 @@ export async function createApp({ forceMemory = false, quiet = false } = {}) {
       sql: { ms: s.ms, found: s.found, query: SQL_TEXT, lines: SQL_TEXT.split('\n').length } };
   }
 
-  const entityOf = (kind, value, label) => ({ id: kind + ':' + value, label });
   function liveApp(b) {
     const num = (v, d) => Number.isFinite(+v) && v !== '' && v !== null ? +v : d;
     const tag = Date.now().toString(36).toUpperCase() + Math.floor(Math.random() * 1296).toString(36).toUpperCase();
     const id = 'LIVE-' + tag;
     const val = (v, fallback) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 60) : fallback);
-    const p = val(b.phone, '019' + String(Math.floor(Math.random() * 1e7)).padStart(7, '0'));
-    const d = val(b.device, 'DV-LIVE' + tag);
-    const k = val(b.bank, 'MYLIVE' + tag);
-    const addr = val(b.address, 'Unlisted address ' + tag);
-    const emp = val(b.employer, 'Self-declared employer ' + tag);
+    const matches = [];
+    // anything the user typed is matched against every identifier already known; blanks become new unshared identifiers
+    const ent = (field, v, fresh) => {
+      const raw = val(v, null); if (raw === null) return fresh;
+      const r = resolve(field, raw);
+      matches.push({ field, raw, label: r.entity.label, method: r.method, confidence: r.confidence, matched: r.matched });
+      return r.entity;
+    };
     const price = num(b.price, 80000), down = num(b.down, 16000);
-    return { id, name: val(b.name, 'New Applicant').slice(0, 40), income: num(b.income, 6000), commitments: num(b.commitments, 500), price, down, amount: price - down,
+    const p = '019' + String(Math.floor(Math.random() * 1e7)).padStart(7, '0');
+    const app = { id, name: val(b.name, 'New Applicant').slice(0, 40), income: num(b.income, 6000), commitments: num(b.commitments, 500), price, down, amount: price - down,
       term: num(b.term, 60), submittedAt: now(), fraud: false, fraudConfirmedAt: null,
-      phone: { id: 'phone:' + p, label: 'Phone •••• ' + p.slice(-4) }, device: { id: 'device:' + d, label: 'Device ' + d }, bank: { id: 'bank:' + k, label: 'Acct •••• ' + k.slice(-4) },
-      address: { id: 'addr:' + addr, label: addr }, employer: { id: 'emp:' + emp, label: emp }, dealer: ds.dealers[0] };
+      phone: ent('phone', b.phone, mkEntity('phone', p)), device: ent('device', b.device, mkEntity('device', 'DV-LIVE' + tag)), bank: ent('bank', b.bank, mkEntity('bank', 'MYLIVE' + tag)),
+      address: ent('address', b.address, mkEntity('address', 'Unlisted address ' + tag)), employer: ent('employer', b.employer, mkEntity('employer', 'Self-declared employer ' + tag)), dealer: ds.dealers[0] };
+    return { app, matches };
   }
 
   const routes = {
     'GET /api/status': async () => ({ engine: state.engine, ready: state.ready, error: state.error, job: state.job, analysis: state.analysis,
       counts: state.ready ? await graph.counts() : null, asOf: ds.asOf, reviewAt: REVIEW_AT, hubLimit: HUB_LIMIT, policy, showcase: ds.showcase,
-      database: cfg ? new URL(cfg.uri).hostname : null, employers: ds.dealers.map(d => ({ id: d.id, label: d.label })) }),
+      database: cfg ? new URL(cfg.uri).hostname : null, target: describeTarget(cfg), employers: ds.dealers.map(d => ({ id: d.id, label: d.label })) }),
     'POST /api/admin/load': async () => {
       if (!graph) throw Object.assign(new Error(state.error ?? 'No graph engine'), { code: 503 });
       if (state.job.state === 'running') return state.job;
@@ -116,14 +137,24 @@ export async function createApp({ forceMemory = false, quiet = false } = {}) {
       needGraph(); const ov = await graph.overview(); const detail = new Map((state.analysis?.rings ?? []).map(r => [r.id, r]));
       return { ...ov, backtest: state.analysis?.backtest ?? null, rings: ov.rings.map(r => { const { members, ...d } = detail.get(r.id) ?? {}; return { ...r, ...d }; }) };
     },
+    'GET /api/report/sweep': async () => {
+      needGraph(); state.sweep ??= sweep(ds, await graph.pitScores());
+      return { ...state.sweep, generatedAt: state.analysis?.generatedAt ?? null, apps: ds.apps.length, asOf: ds.asOf };
+    },
+    'GET /api/dealers': async () => { needGraph(); state.dealers ??= analyseDealers(ds, new Map((await graph.pitScores()).map(r => [r.id, r.pit])), REVIEW_AT); return { ...state.dealers, asOf: ds.asOf }; },
+    'GET /api/model': async () => describeModel({ target: describeTarget(cfg), auth, llm, messy, chain: cases.verify() }),
+    'GET /api/mule': async () => ({ stats: mule.stats, params: mule.params, asOf: muleData.asOf, states: cases.muleSummary(), chain: cases.verify(),
+      nets: mule.nets.map(n => ({ id: n.id, size: n.size, maxScore: n.maxScore, inboundTotal: n.inboundTotal, outboundTotal: n.outboundTotal, inboundSources: n.inboundSources, outboundDestinations: n.outboundDestinations, retainedPct: n.retainedPct, firstAt: n.firstAt, lastAt: n.lastAt, spanDays: n.spanDays, signals: [...new Set(n.accounts.flatMap(a => a.signals.filter(x => x.points > 0).map(x => x.key)))] })) }),
+    'GET /api/identity': async () => ({ stats: resolution.stats, total: resolution.clusters.length, clusters: resolution.clusters.slice(0, 400), flagged: cases.flaggedClusters(), messy }),
+    'POST /api/identity/flag': async req => { const b = await body(req); if (!resolution.clusters.some(c => c.id === b.clusterId)) throw Object.assign(new Error('Unknown match'), { code: 400 }); cases.flag(b.clusterId, auth.userOf(req), b.reason); return { flagged: cases.flaggedClusters() }; },
     'GET /api/applications': async (req, url) => {
       needGraph(); const q = url.searchParams;
       return graph.list({ filter: q.get('filter') ?? 'flagged', q: q.get('q') ?? '', ring: q.get('ring'), limit: Math.min(100, +q.get('limit') || 50), offset: +q.get('offset') || 0 });
     },
     'POST /api/live': async req => {
-      needGraph(); const a = liveApp(await body(req));
+      needGraph(); const { app: a, matches } = liveApp(await body(req));
       await graph.addLive(a); sql.add(a); state.liveIds.add(a.id);
-      return applicationDetail(a.id);
+      return { ...(await applicationDetail(a.id)), resolution: matches };
     },
     'POST /api/live/reset': async () => { needGraph(); await graph.resetLive(); sql.removeLive([...state.liveIds]); state.liveIds.clear(); return { ok: true }; }
   };
@@ -132,8 +163,59 @@ export async function createApp({ forceMemory = false, quiet = false } = {}) {
     const url = new URL(req.url, 'http://x');
     try {
       const key = req.method + ' ' + url.pathname;
+      if (url.pathname.startsWith('/api/')) {
+        if (key === 'GET /api/auth') return json(res, 200, { required: auth.required, user: auth.userOf(req) });
+        if (key === 'POST /api/login') { if (!auth.required) return json(res, 400, { error: 'Sign-in is not enabled' }); const b = await body(req); return json(res, 200, auth.login(b.id, b.password)); }
+        if (key === 'POST /api/logout') { auth.logout(auth.tokenOf(req)); return json(res, 200, { ok: true }); }
+        if (auth.required && !auth.userOf(req)) return json(res, 401, { error: 'Sign in to continue' });
+      }
       if (routes[key]) return json(res, 200, await routes[key](req, url));
       let m;
+      if (url.pathname === '/api/cases' && req.method === 'GET') return json(res, 200, { users: auth.required ? [auth.userOf(req)] : auth.list(), cases: cases.summary(), chain: cases.verify() });
+      if ((m = url.pathname.match(/^\/api\/mule\/(NET-\d+)(\/review|\/str)?$/))) {
+        const n = netById.get(m[1]); if (!n) return json(res, 404, { error: 'Network not found' });
+        const user = auth.userOf(req), cid = 'MULE:' + n.id;
+        if (!m[2] && req.method === 'GET') return json(res, 200, { net: n, state: cases.muleState(n.id), events: cases.forCase(cid), chain: cases.verify(), asOf: muleData.asOf, params: mule.params });
+        if (m[2] === '/review' && req.method === 'POST') {
+          const b = await body(req);
+          cases.muleReview(n.id, user, b.action, b.reason, { maxScore: n.maxScore, accounts: n.accounts.map(a => a.id), inboundTotal: n.inboundTotal, outboundTotal: n.outboundTotal });
+          return json(res, 200, { state: cases.muleState(n.id), events: cases.forCase(cid), chain: cases.verify() });
+        }
+        if (m[2] === '/str' && req.method === 'POST') {
+          if (!user) return json(res, 401, { error: 'Choose who you are acting as' });
+          const out = await narrateMule(mulefacts(n, muleData.asOf), { generate: llm });
+          cases.logSummary(cid, user, { provider: out.provider, factsHash: out.factsHash, grounded: out.grounding.ok, kind: 'str_draft' });
+          return json(res, 200, out);
+        }
+      }
+      if (url.pathname === '/api/audit' && req.method === 'GET') {
+        const n = Math.min(500, +url.searchParams.get('limit') || 100);
+        return json(res, 200, { chain: cases.verify(), total: cases.events.length, events: cases.events.slice(-n).reverse() });
+      }
+      if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/cases\/([\w-]+)\/summary$/))) {
+        needGraph(); const d = await applicationDetail(m[1]); if (!d) return json(res, 404, { error: 'Application not found' });
+        const user = auth.userOf(req), f = factsFor(d.app, d.today), out = await narrate(f, { generate: llm });
+        cases.logSummary(m[1], user, { provider: out.provider, factsHash: out.factsHash, grounded: out.grounding.ok });
+        return json(res, 200, { ...out, facts: undefined });
+      }
+      if ((m = url.pathname.match(/^\/api\/cases\/([\w-]+)(\/decision|\/approval|\/reopen)?$/))) {
+        needGraph();
+        const [, id, act] = m, user = auth.userOf(req);
+        if (!act && req.method === 'GET') {
+          const d = await applicationDetail(id); if (!d) return json(res, 404, { error: 'Application not found' });
+          return json(res, 200, { app: d.app, today: d.today, state: cases.state(id), events: cases.forCase(id), chain: cases.verify(), generatedAt: now() });
+        }
+        if (act && req.method === 'POST') {
+          const b = await body(req);
+          if (act === '/decision') {
+            const d = await applicationDetail(id); if (!d) return json(res, 404, { error: 'Application not found' });
+            const t = d.today, snapshot = { recommended: t.decision.decision, summary: t.decision.summary, score: t.score, reviewAt: REVIEW_AT, ruleDecision: t.rules.decision, parts: t.parts, story: t.story, asOf: t.asOf, nearestFraudHops: t.nearestFraudHops, cluster: t.cluster, checks: t.rules.checks };
+            cases.decide(id, user, b.decision, b.reason, snapshot);
+          } else if (act === '/approval') cases.approve(id, user, !!b.approved, b.reason);
+          else cases.reopen(id, user, b.reason);
+          return json(res, 200, { state: cases.state(id), events: cases.forCase(id), chain: cases.verify() });
+        }
+      }
       if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/applications\/([\w-]+)(\/graph|\/compare)?$/))) {
         needGraph();
         const [, id, sub] = m, mode = url.searchParams.get('asOf') === 'submission' ? 'submission' : 'today';
@@ -146,18 +228,20 @@ export async function createApp({ forceMemory = false, quiet = false } = {}) {
       if (req.method === 'GET' && !url.pathname.startsWith('/api/')) {
         const file = url.pathname === '/' ? '/index.html' : url.pathname;
         const path = normalize(join(root, 'public', file));
-        if (!path.startsWith(join(root, 'public')) || !existsSync(path)) { res.writeHead(404); return res.end('Not found'); }
-        res.writeHead(200, { 'Content-Type': types[extname(path)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });
+        if (!path.startsWith(join(root, 'public')) || !existsSync(path)) { res.writeHead(404, SEC); return res.end('Not found'); }
+        res.writeHead(200, { ...SEC, 'Content-Type': types[extname(path)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });
         return res.end(await readFile(path));
       }
       json(res, 404, { error: 'Not found' });
-    } catch (e) { json(res, e.code === 503 || e.code === 409 ? e.code : 500, { error: e.message }); if (!e.code) log(e); }
+    } catch (e) { json(res, [400, 401, 403, 409, 429, 503].includes(e.code) ? e.code : 500, { error: e.message }); if (!e.code) log(e); }
   });
-  return { server, graph: () => graph, ds, state, close: async () => { server.close(); await graph?.close(); } };
+  return { server, graph: () => graph, ds, state, cases, auth, close: async () => { server.close(); await graph?.close(); } };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const app = await createApp();
   const port = +process.env.PORT || 8600;
-  app.server.listen(port, '127.0.0.1', () => console.log(`TraceLane Graph on http://127.0.0.1:${port}  (engine: ${app.state.engine})`));
+  const host = process.env.HOST || '127.0.0.1';
+  if (host !== '127.0.0.1' && host !== 'localhost' && !app.auth.required) { console.error('Refusing to listen on ' + host + ' in demo mode. Set TRACELANE_AUTH=required first.'); process.exit(1); }
+  app.server.listen(port, host, () => console.log(`TraceLane Graph on http://${host}:${port}  (engine: ${app.state.engine}, sign-in: ${app.auth.required ? 'required' : 'demo'})`));
 }

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generate } from '../src/gen.mjs';
 import { MemoryGraph } from '../src/memory.mjs';
-import { runAnalysis, assess } from '../src/analysis.mjs';
+import { runAnalysis, assess, sweep } from '../src/analysis.mjs';
 import { ruleCheck, REVIEW_AT } from '../src/decision.mjs';
 
 const ds = generate();
@@ -39,6 +39,17 @@ test('backtest: graph catches ring fraud that passed credit policy, never uses g
   assert.ok(b.caughtByGraph >= 20, 'caught ' + b.caughtByGraph);
   assert.equal(b.falseReferrals, 0);
   assert.ok(b.missedLoneFraud > 0, 'lone fraudsters must remain visible as a limitation');
+});
+
+test('threshold sweep matches the backtest at the current threshold and is monotonic', async () => {
+  const sw = sweep(ds, await graph.pitScores()), at = sw.points.find(p => p.t === REVIEW_AT), b = out.backtest;
+  assert.equal(at.caught, b.caughtByGraph);
+  assert.equal(at.falseReferrals, b.falseReferrals);
+  assert.equal(at.exposureCaught, b.exposureCaught);
+  for (let i = 1; i < sw.points.length; i++) {
+    assert.ok(sw.points[i].referrals <= sw.points[i - 1].referrals, 'raising the threshold cannot add referrals');
+    assert.ok(sw.points[i].caught <= sw.points[i - 1].caught);
+  }
 });
 
 test('point-in-time: nothing confirmed after submission leaks into the score', async () => {

@@ -4,15 +4,28 @@ import { HUB_LIMIT, REVIEW_AT, ruleCheck } from './decision.mjs';
 export function auraConfig(env = process.env) {
   const uri = env.NEO4J_URI?.trim(), username = env.NEO4J_USERNAME?.trim(), password = env.NEO4J_PASSWORD;
   if (!uri || !username || !password) return null;
-  return { uri, username, password, database: env.NEO4J_DATABASE?.trim() || 'neo4j' };
+  return { uri, username, password, database: env.NEO4J_DATABASE?.trim() || 'neo4j', caFile: env.NEO4J_CA_FILE?.trim() || null };
+}
+
+// Where the graph lives, without any credentials. Shown on the Model page so a reviewer can see what the app is talking to.
+export function describeTarget(cfg) {
+  if (!cfg) return { kind: 'in-memory', host: null, scheme: null, encrypted: false, customCa: false, note: 'No database connected. Data stays in this process.' };
+  const u = new URL(cfg.uri), scheme = u.protocol.replace(':', ''), aura = /\.databases\.neo4j\.io$/.test(u.hostname);
+  const encrypted = /\+s(sc)?$/.test(scheme) || !!cfg.caFile;
+  return { kind: aura ? 'neo4j-aura' : 'self-hosted', host: u.hostname, scheme, encrypted, customCa: !!cfg.caFile, database: cfg.database,
+    note: aura ? 'Neo4j Aura (managed cloud). Suitable for demos; a bank would normally run its own environment.' : encrypted ? 'Self-hosted or private-cloud Neo4j with an encrypted connection.' : 'Self-hosted Neo4j WITHOUT transport encryption. Do not use outside a trusted network.' };
 }
 
 export class Neo4jGraph {
   kind = 'neo4j';
   static async connect(cfg) {
     const neo4j = (await import('neo4j-driver')).default;
+    // A private certificate authority (common for a bank's own servers) needs a plain bolt:// or neo4j:// address plus the CA file.
+    // The "+s" and "+ssc" address forms use the system trust store or skip checking, so they cannot be combined with it.
+    if (cfg.caFile && /\+s(sc)?:/.test(cfg.uri)) throw new Error('NEO4J_CA_FILE needs a bolt:// or neo4j:// address, not bolt+s or neo4j+s');
+    const tls = cfg.caFile ? { encrypted: true, trust: 'TRUST_CUSTOM_CA_SIGNED_CERTIFICATES', trustedCertificates: [cfg.caFile] } : {};
     const driver = neo4j.driver(cfg.uri, neo4j.auth.basic(cfg.username, cfg.password), {
-      connectionTimeout: 8000, connectionAcquisitionTimeout: 15000, maxConnectionPoolSize: 20
+      connectionTimeout: 8000, connectionAcquisitionTimeout: 15000, maxConnectionPoolSize: 20, ...tls
     });
     await driver.verifyConnectivity({ database: cfg.database });
     return new Neo4jGraph(driver, neo4j, cfg.database);
@@ -99,6 +112,8 @@ export class Neo4jGraph {
     const rows = await this.run(Q.STRONG_PAIRS);
     return rows.flatMap(r => { const ids = [...r.ids].sort(); return ids.slice(1).map(b => ({ a: ids[0], b, via: r.via })); });
   }
+  // read-only: submission-day score of every stored application (used for the threshold sweep)
+  async pitScores() { return (await this.run('MATCH (a:LoanApp) WHERE a.live = false RETURN a.id AS id, coalesce(a.pitScore, 0) AS pit')).map(r => ({ id: r.id, pit: Number(r.pit) })); }
   async writeScores(rows) {
     for (let i = 0; i < rows.length; i += 500) await this.run(Q.WRITE_SCORES, { rows: rows.slice(i, i + 500) });
   }

@@ -85,6 +85,22 @@ export function backtest(ds, rows) {
   };
 }
 
+// What the referral threshold would have done on submission day, for every threshold from 5 to 100.
+// Same population and scores as backtest(); only the cut-off moves.
+export function sweep(ds, rows, step = 5) {
+  const pit = new Map(rows.map(r => [r.id, r.pit]));
+  const passed = ds.apps.filter(a => ruleCheck(a).decision === 'approve');
+  const fraud = passed.filter(a => a.isFraud), legit = passed.filter(a => !a.isFraud);
+  const sum = xs => xs.reduce((s, a) => s + a.amount, 0);
+  const points = [];
+  const ts = new Set([REVIEW_AT]); for (let t = step; t <= 100; t += step) ts.add(t);
+  for (const t of [...ts].sort((a, b) => a - b)) {
+    const c = fraud.filter(a => (pit.get(a.id) ?? 0) >= t), f = legit.filter(a => (pit.get(a.id) ?? 0) >= t);
+    points.push({ t, caught: c.length, falseReferrals: f.length, referrals: c.length + f.length, exposureCaught: sum(c) });
+  }
+  return { points, fraudPassed: fraud.length, legitPassed: legit.length, exposureFraud: sum(fraud), threshold: REVIEW_AT };
+}
+
 // Plain-language description of a detected ring plus its detection timeline.
 export function describeRing(id, memberIds, byId, pit) {
   const apps = memberIds.map(x => byId.get(x)).sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));

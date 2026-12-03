@@ -1,0 +1,151 @@
+import { createHash } from 'node:crypto';
+import { appendFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+// Demo identities. Real deployments replace this with the bank's SSO; the roles and rules stay the same.
+export const USERS = [
+  { id: 'aisha', name: 'Aisha Rahman', role: 'analyst' },
+  { id: 'daniel', name: 'Daniel Lim', role: 'analyst' },
+  { id: 'priya', name: 'Priya Nair', role: 'approver' },
+  { id: 'marcus', name: 'Marcus Tan', role: 'approver' }
+];
+export const userOf = id => USERS.find(u => u.id === id) ?? null;
+const DECISIONS = new Set(['approve', 'refer', 'decline']);
+const err = (code, msg) => Object.assign(new Error(msg), { code });
+const sha = s => createHash('sha256').update(s).digest('hex');
+const who = u => ({ id: u.id, name: u.name, role: u.role });
+
+// Append-only, hash-chained log of every case decision. Each record's hash covers the previous record's hash,
+// so editing or deleting an earlier record breaks verification of everything after it.
+export class CaseLog {
+  constructor(path = null) {
+    this.path = path; this.events = [];
+    if (path && existsSync(path)) for (const line of readFileSync(path, 'utf8').split('\n')) if (line.trim()) this.events.push(JSON.parse(line));
+  }
+  static #digest(e) {
+    const { seq, at, caseId, type, decision, final, override, by, reason, snapshot, prev } = e;
+    return sha(prev + JSON.stringify({ seq, at, caseId, type, decision, final, override, by, reason, snapshot }));
+  }
+  #append(fields) {
+    const prev = this.events.at(-1)?.hash ?? 'GENESIS';
+    const e = { seq: this.events.length + 1, at: new Date().toISOString(), ...fields, prev };
+    e.hash = CaseLog.#digest(e);
+    if (this.path) { mkdirSync(dirname(this.path), { recursive: true }); appendFileSync(this.path, JSON.stringify(e) + '\n'); }
+    this.events.push(e);
+    return e;
+  }
+  verify() {
+    let prev = 'GENESIS';
+    for (const [i, e] of this.events.entries()) {
+      if (e.seq !== i + 1 || e.prev !== prev || e.hash !== CaseLog.#digest(e)) return { ok: false, count: this.events.length, brokenAt: e.seq };
+      prev = e.hash;
+    }
+    return { ok: true, count: this.events.length, brokenAt: null };
+  }
+  forCase(id) { return this.events.filter(e => e.caseId === id); }
+
+  // current state of one case, folded from its events
+  state(id) {
+    let s = { status: 'open', decision: null, proposed: null, by: null, approvedBy: null, at: null, override: false, rejected: null };
+    for (const e of this.forCase(id)) {
+      if (e.type === 'decision') s = e.final
+        ? { status: 'decided', decision: e.decision, proposed: null, by: e.by, approvedBy: null, at: e.at, override: e.override, rejected: null }
+        : { status: 'pending_approval', decision: null, proposed: e.decision, by: e.by, approvedBy: null, at: e.at, override: true, rejected: null };
+      else if (e.type === 'approval') s = e.decision === 'approved'
+        ? { status: 'decided', decision: s.proposed, proposed: null, by: s.by, approvedBy: e.by, at: e.at, override: true, rejected: null }
+        : { status: 'open', decision: null, proposed: null, by: null, approvedBy: null, at: e.at, override: false, rejected: { by: e.by, reason: e.reason, at: e.at } };
+      else if (e.type === 'reopen') s = { status: 'open', decision: null, proposed: null, by: null, approvedBy: null, at: e.at, override: false, rejected: null };
+    }
+    return s;
+  }
+  summary() {
+    const out = {};
+    for (const id of new Set(this.events.map(e => e.caseId))) { const s = this.state(id); if (s.status !== 'open') out[id] = s; }
+    return out;
+  }
+
+  // An analyst records a decision. Approving something the system did not recommend approving is an override
+  // and waits for a second person.
+  decide(id, user, decision, reason, snapshot) {
+    if (!user) throw err(401, 'Choose who you are acting as');
+    if (!DECISIONS.has(decision)) throw err(400, 'Decision must be approve, refer or decline');
+    if (this.state(id).status !== 'open') throw err(409, 'This case already has a decision. Reopen it first.');
+    const text = String(reason ?? '').trim().slice(0, 500);
+    const override = decision === 'approve' && snapshot.recommended !== 'approve';
+    if (override && text.length < 10) throw err(400, 'Overriding the recommendation needs a reason of at least 10 characters');
+    return this.#append({ caseId: id, type: 'decision', decision, final: !override, override, by: who(user), reason: text, snapshot });
+  }
+  // A different approver confirms or rejects a proposed override.
+  approve(id, user, approved, reason) {
+    if (!user) throw err(401, 'Choose who you are acting as');
+    const s = this.state(id);
+    if (s.status !== 'pending_approval') throw err(409, 'Nothing is waiting for approval on this case');
+    if (user.role !== 'approver') throw err(403, 'Only an approver can decide on an override');
+    if (user.id === s.by.id) throw err(403, 'The person who proposed the override cannot approve it');
+    const text = String(reason ?? '').trim().slice(0, 500);
+    if (!approved && text.length < 5) throw err(400, 'Give a reason for rejecting');
+    return this.#append({ caseId: id, type: 'approval', decision: approved ? 'approved' : 'rejected', final: true, override: true, by: who(user), reason: text, snapshot: null });
+  }
+  // Every generated summary is logged with who asked, which writer produced it and a hash of the facts it was given.
+  logSummary(id, user, info) {
+    if (!user) throw err(401, 'Choose who you are acting as');
+    return this.#append({ caseId: id, type: 'summary', decision: null, final: true, override: false, by: who(user), reason: '', snapshot: info });
+  }
+
+  // Mule / AML network cases (caseId 'MULE:NET-001'). An analyst escalates or dismisses; only a different approver can
+  // mark an escalated case as filed. Dismissing needs a reason because it is the decision that is hardest to defend later.
+  muleState(netId) {
+    let s = { status: 'open', by: null, at: null, reason: '', filedBy: null };
+    for (const e of this.forCase('MULE:' + netId)) if (e.type === 'mule_review') {
+      if (e.decision === 'escalate') s = { status: 'escalated', by: e.by, at: e.at, reason: e.reason, filedBy: null };
+      else if (e.decision === 'dismiss') s = { status: 'dismissed', by: e.by, at: e.at, reason: e.reason, filedBy: null };
+      else if (e.decision === 'file') s = { ...s, status: 'filed', filedBy: e.by, at: e.at };
+      else if (e.decision === 'reopen') s = { status: 'open', by: null, at: e.at, reason: '', filedBy: null };
+    }
+    return s;
+  }
+  muleReview(netId, user, action, reason, snapshot = null) {
+    if (!user) throw err(401, 'Choose who you are acting as');
+    const s = this.muleState(netId), text = String(reason ?? '').trim().slice(0, 500);
+    if (action === 'escalate' || action === 'dismiss') {
+      if (s.status !== 'open') throw err(409, 'This network already has a decision. Reopen it first.');
+      if (text.length < 10) throw err(400, 'Give a reason of at least 10 characters');
+    } else if (action === 'file') {
+      if (s.status !== 'escalated') throw err(409, 'Only an escalated network can be marked as filed');
+      if (user.role !== 'approver') throw err(403, 'Only an approver can mark a report as filed');
+      if (user.id === s.by.id) throw err(403, 'The person who escalated it cannot also approve filing');
+    } else if (action === 'reopen') {
+      if (s.status === 'open') throw err(409, 'This network is already open');
+      if (s.status === 'filed') throw err(409, 'A filed report cannot be reopened here');
+      if (user.role !== 'approver' && s.by.id !== user.id) throw err(403, 'Only the person who decided, or an approver, can reopen');
+      if (text.length < 5) throw err(400, 'Give a reason for reopening');
+    } else throw err(400, 'Action must be escalate, dismiss, file or reopen');
+    return this.#append({ caseId: 'MULE:' + netId, type: 'mule_review', decision: action, final: true, override: false, by: who(user), reason: text, snapshot });
+  }
+  muleSummary() {
+    const out = {}; for (const id of new Set(this.events.filter(e => e.caseId.startsWith('MULE:')).map(e => e.caseId.slice(5)))) out[id] = this.muleState(id);
+    return out;
+  }
+
+  // An analyst disputes an entity-resolution merge. Recorded for audit; applied when the data is next resolved.
+  flag(clusterId, user, reason) {
+    if (!user) throw err(401, 'Choose who you are acting as');
+    const text = String(reason ?? '').trim().slice(0, 500);
+    if (text.length < 5) throw err(400, 'Say why this match looks wrong');
+    return this.#append({ caseId: 'ENT:' + clusterId, type: 'resolution_flag', decision: null, final: true, override: false, by: who(user), reason: text, snapshot: null });
+  }
+  flaggedClusters() {
+    const out = {};
+    for (const e of this.events) if (e.type === 'resolution_flag') out[e.caseId.slice(4)] = { by: e.by.name, at: e.at, reason: e.reason };
+    return out;
+  }
+  reopen(id, user, reason) {
+    if (!user) throw err(401, 'Choose who you are acting as');
+    const s = this.state(id);
+    if (s.status === 'open') throw err(409, 'This case is already open');
+    if (user.role !== 'approver' && s.by.id !== user.id) throw err(403, 'Only the person who decided, or an approver, can reopen a case');
+    const text = String(reason ?? '').trim().slice(0, 500);
+    if (text.length < 5) throw err(400, 'Give a reason for reopening');
+    return this.#append({ caseId: id, type: 'reopen', decision: null, final: true, override: false, by: who(user), reason: text, snapshot: null });
+  }
+}

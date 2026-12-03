@@ -124,6 +124,8 @@ export class MemoryGraph {
     return [...this.apps.values()].filter(a => !a.live && this.links.get(a.id).some(l => this.#allowed(l.entity) && this.ents.get(l.entity).apps.size > 1)).map(a => a.id).sort();
   }
 
+  async pitScores() { return [...this.apps.values()].filter(a => !a.live).map(a => ({ id: a.id, pit: a.pitScore ?? 0 })); }
+
   // strong-identifier links between applications, used to find rings
   async strongPairs() {
     const pairs = [];
