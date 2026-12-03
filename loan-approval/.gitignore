@@ -1,0 +1,4 @@
+*.sqlite*
+*.log
+node_modules/
+.env

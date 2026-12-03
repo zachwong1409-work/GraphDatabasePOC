@@ -1,0 +1,10 @@
+import { generate } from '../src/gen.mjs';
+import { MemoryGraph } from '../src/memory.mjs';
+import { runAnalysis } from '../src/analysis.mjs';
+const ds = generate(); const g = new MemoryGraph(); await g.load(ds);
+console.time('analysis');
+const out = await runAnalysis(g, ds);
+console.timeEnd('analysis');
+console.log(JSON.stringify(out.backtest, null, 1));
+console.log('rings', out.rings.map(r => r.id + ':' + r.members.length));
+console.log(await g.overview());

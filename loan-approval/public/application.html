@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f6fb">
+  <title>TraceLane</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body class="workspace">
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <header class="sidebar" hidden>
+    <a class="brand" href="/"><span class="mark" aria-hidden="true">T</span><span><strong>TraceLane</strong><small>Loan decisioning</small></span></a>
+    <nav id="nav" aria-label="Workspace" hidden>
+      <a href="/" data-icon="applications">Applications</a>
+      <a href="/review" data-icon="review">Review queue</a>
+      <a href="/policy" data-icon="policy">Policy settings</a>
+    </nav>
+    <div id="account"></div>
+  </header>
+  <main id="main" tabindex="-1" aria-busy="true"><p class="loading" role="status">Loading TraceLane…</p></main>
+  <div id="notice" role="status" aria-live="polite"></div>
+</body>
+</html>

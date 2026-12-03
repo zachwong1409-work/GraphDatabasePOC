@@ -1,0 +1,23 @@
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Dependencies and local data
+node_modules/
+*.sqlite
+*.sqlite-*
+*.db
+data/
+
+# Logs, OS and editor files
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Claude Code personal overrides
+.claude/settings.local.json

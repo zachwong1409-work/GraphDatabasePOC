@@ -1,0 +1,18 @@
+import { createApp } from '../src/server.mjs';
+const app = await createApp({ forceMemory: true, quiet: true });
+await new Promise(r => app.server.listen(0, '127.0.0.1', r));
+const base = 'http://127.0.0.1:' + app.server.address().port;
+const get = async p => { const r = await fetch(base + p); return [r.status, await r.json()]; };
+console.log((await get('/api/status'))[1].counts);
+const ov = (await get('/api/overview'))[1]; console.log(ov.rings.length, 'rings', ov.savedByGraph, 'saved');
+const list = (await get('/api/applications?filter=saved&limit=3'))[1]; console.log(list.total, list.rows[0]);
+const d = (await get('/api/applications/' + list.rows[0].id))[1]; console.log(d.today.score, d.today.decision, d.today.story);
+console.log(d.atSubmission.score);
+const c = (await get('/api/applications/' + list.rows[0].id + '/compare'))[1]; console.log('same', c.same, c.neo4j.ms.toFixed(1), c.sql.ms.toFixed(1), c.neo4j.found.length);
+const g = (await get('/api/applications/' + list.rows[0].id + '/graph'))[1]; console.log('graph', g.nodes.length, g.edges.length);
+const st = (await get('/api/status'))[1].showcase; console.log(st);
+const live = await (await fetch(base + '/api/live', { method: 'POST', body: JSON.stringify({ name: 'Test', device: st.direct.value }) })).json();
+console.log('live', live.today.score, live.today.decision.decision, live.today.rules.decision, live.today.story);
+const lc = (await get('/api/applications/' + live.app.id + '/compare'))[1]; console.log('live same', lc.same);
+console.log(await (await fetch(base + '/api/live/reset', { method: 'POST' })).json());
+await app.close();

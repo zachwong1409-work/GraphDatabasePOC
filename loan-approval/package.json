@@ -1,0 +1,14 @@
+{
+  "name": "loan-approval-poc",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "dependencies": { "neo4j-driver": "6.3.2" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "check:neo4j": "node --env-file-if-exists=.env check-neo4j.mjs",
+    "test": "node --test test/workflow.test.mjs test/graph.test.mjs",
+    "test:neo4j": "node --env-file-if-exists=.env --test test/neo4j.test.mjs"
+  }
+}
