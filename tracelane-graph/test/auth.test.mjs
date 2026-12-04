@@ -83,3 +83,20 @@ test('server: every API call needs a session, the header cannot be spoofed, and 
     const html = await (await get('/')).text(); assert.ok(!/<script>/.test(html), 'no inline script, so the CSP can forbid it');
   } finally { await app.close(); }
 });
+
+test('suspicious-report pages are limited to analysts and the Compliance Officer when sign-in is required', async () => {
+  const all = [...users, { id: 'huda', name: 'Nurul Huda', role: 'compliance_officer', hash: hashPassword(PW) }];
+  assert.equal(loadUsers((() => { const f = join(mkdtempSync(join(tmpdir(), 'u-')), 'users.json'); writeFileSync(f, JSON.stringify(all)); return f; })()).length, 3, 'the role is accepted');
+  const app = await createApp({ forceMemory: true, quiet: true, casesPath: join(mkdtempSync(join(tmpdir(), 'cases-')), 'c.jsonl'), auth: new Auth({ required: true, users: all }) });
+  await new Promise(r => app.server.listen(0, '127.0.0.1', r));
+  const base = 'http://127.0.0.1:' + app.server.address().port;
+  const as = async (id, path) => { const t = (await (await fetch(base + '/api/login', { method: 'POST', body: JSON.stringify({ id, password: PW }) })).json()).token; return (await fetch(base + path, { headers: { authorization: 'Bearer ' + t } })).status; };
+  try {
+    for (const path of ['/api/aml', '/api/mule', '/api/reports-due']) {
+      assert.equal(await as('priya', path), 403, 'approver: ' + path);
+      assert.equal(await as('aisha', path), 200, 'analyst: ' + path);
+      assert.equal(await as('huda', path), 200, 'compliance officer: ' + path);
+    }
+    assert.equal(await as('priya', '/api/status'), 200, 'loan pages are unaffected');
+  } finally { await app.close(); }
+});

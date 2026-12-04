@@ -485,7 +485,8 @@ tr.click{cursor:pointer}tr.click:hover{background:var(--line2)}
 .home{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:14px;align-items:start}
 .col{display:flex;flex-direction:column;gap:14px;min-width:0}
 @media(max-width:1000px){.home{grid-template-columns:1fr}}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:10px}
+.tiles .kpi{padding:12px}.tiles .kpi .v{font-size:26px}
 .tiles .kpi{box-shadow:none;background:var(--surface2)}
 .tiles .s a{color:var(--accent-ink);text-decoration:none}.tiles .s a:hover{text-decoration:underline}
 .banner{flex-direction:row;align-items:center;gap:14px;padding:14px 18px;margin-bottom:14px}
@@ -521,3 +522,5 @@ tr.click{cursor:pointer}tr.click:hover{background:var(--line2)}
 .pill:hover{color:var(--ink)}.pill.on{background:var(--accent-soft);color:var(--accent-ink);border-color:transparent}
 .pill:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .tablewrap tr.click{cursor:pointer}.tablewrap tr.click:hover{background:var(--surface2)}
+
+.clockline{margin:0 0 12px;font-size:13.5px;line-height:1.5}

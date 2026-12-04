@@ -82,7 +82,7 @@ export class MemoryGraph {
         }
       };
       dfs(p.id, [p.id], [], 1, new Set([p.id]));
-      for (const [co, e] of byCo) if (e.layers >= 2 && e.effective >= P.uboMin) {
+      for (const [co, e] of byCo) if (e.layers >= 2 && e.effective > P.uboMin) {
         res.push({ key: `${co}:${p.id}`, customers: [co, p.id], listId: l.id, listName: l.name, listKind: l.list, ...e });
       }
     }
@@ -193,6 +193,18 @@ export class MemoryGraph {
       const prev = this.alerts.get(a.id);
       this.alerts.set(a.id, { ...a, id: a.id, status: prev?.status ?? 'open', firstDetectedAt: prev?.firstDetectedAt ?? now, lastDetectedAt: now, asOf });
     }
+  }
+
+  // what case consolidation needs to know about the data, as of a date
+  rawAlerts() { return [...this.alerts.values()]; }
+  consolidationContext(asOf) {
+    const shared = kind => kind === 'phone' || kind === 'device';
+    return {
+      ownerOf: id => this.accounts.get(id)?.customerId ?? null,
+      nameOf: id => this.customers.get(id)?.name ?? null,
+      identsOf: cid => (this.identsOf.get(cid) ?? []).filter(i => i.since <= asOf && shared(this.identById.get(i.id).kind)).map(i => ({ id: i.id, kind: this.identById.get(i.id).kind, value: this.identById.get(i.id).value })),
+      usersOf: iid => new Set((this.usersOf.get(iid) ?? []).filter(u => u.since <= asOf).map(u => u.customerId)).size
+    };
   }
 
   // ---- alerts and cases ------------------------------------------------------------------------

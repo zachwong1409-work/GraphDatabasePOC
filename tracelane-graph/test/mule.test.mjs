@@ -53,20 +53,31 @@ test('draft report is grounded, states no intent, and an invented figure is reje
   assert.match(bad.provider, /rejected/); assert.equal(bad.text, strDraft(f));
 });
 
-test('review workflow: dismiss needs a reason, filing needs a different approver, everything is chained', () => {
-  const log = new CaseLog(join(mkdtempSync(join(tmpdir(), 'mule-')), 'c.jsonl')), aisha = userOf('aisha'), priya = userOf('priya'), marcus = userOf('marcus'), daniel = userOf('daniel');
+test('review workflow: dismiss needs a reason, only the Compliance Officer establishes and submits, everything is chained', () => {
+  const log = new CaseLog(join(mkdtempSync(join(tmpdir(), 'mule-')), 'c.jsonl')), aisha = userOf('aisha'), priya = userOf('priya'), huda = userOf('huda'), daniel = userOf('daniel');
   assert.throws(() => log.muleReview('NET-001', aisha, 'dismiss', 'no'), /10 characters/);
-  assert.throws(() => log.muleReview('NET-001', aisha, 'file', 'ready to file'), /escalated/);
+  assert.throws(() => log.muleReview('NET-001', aisha, 'file', 'ready to file'), /Compliance Officer/);
+  assert.throws(() => log.muleReview('NET-001', huda, 'file', ''), /Establish suspicion first/);
   log.muleReview('NET-001', aisha, 'escalate', 'Pass-through within hours across eight accounts');
   assert.equal(log.muleState('NET-001').status, 'escalated');
-  assert.throws(() => log.muleReview('NET-001', daniel, 'file', ''), /approver/);
-  log.muleReview('NET-001', priya, 'file', '');
-  assert.equal(log.muleState('NET-001').status, 'filed'); assert.equal(log.muleState('NET-001').filedBy.id, 'priya');
-  assert.throws(() => log.muleReview('NET-001', marcus, 'reopen', 'second thoughts'), /filed/);
+  assert.throws(() => log.muleReview('NET-001', daniel, 'establish', ''), /Compliance Officer/);
+  assert.throws(() => log.muleReview('NET-001', priya, 'file', ''), /Compliance Officer/, 'an approver can no longer file');
+  assert.throws(() => log.muleReview('NET-001', huda, 'file', ''), /Establish suspicion first/);
+  log.muleReview('NET-001', huda, 'establish', '');
+  assert.equal(log.muleState('NET-001').status, 'suspicion'); assert.equal(log.muleState('NET-001').suspicionBy.id, 'huda');
+  assert.throws(() => log.muleReview('NET-001', aisha, 'reopen', 'second thoughts'), /Submit the report/);
+  log.muleReview('NET-001', huda, 'file', 'FINS-TEST-0001');
+  const s = log.muleState('NET-001');
+  assert.equal(s.status, 'filed'); assert.equal(s.filedBy.id, 'huda'); assert.equal(s.reference, 'FINS-TEST-0001'); assert.equal(s.raisedAt, log.forCase('MULE:NET-001')[0].at);
+  assert.throws(() => log.muleReview('NET-001', priya, 'reopen', 'second thoughts'), /submitted/);
 
-  log.muleReview('NET-002', priya, 'escalate', 'Structuring just under the review limit');
-  assert.throws(() => log.muleReview('NET-002', priya, 'file', ''), /cannot also approve/);
-  log.muleReview('NET-002', marcus, 'file', '');
+  // no reasonable grounds needs a documented reason, stays on file, and can be reopened
+  log.muleReview('NET-002', aisha, 'escalate', 'Structuring just under the review limit');
+  assert.throws(() => log.muleReview('NET-002', huda, 'no_grounds', 'short'), /at least 10/);
+  log.muleReview('NET-002', huda, 'no_grounds', 'Payroll timing explains the pattern; documented in file');
+  assert.equal(log.muleState('NET-002').status, 'no_grounds'); assert.match(log.muleState('NET-002').closeReason, /Payroll/);
+  log.muleReview('NET-002', huda, 'reopen', 'New evidence arrived');
+  assert.equal(log.muleState('NET-002').status, 'open');
   assert.deepEqual(Object.keys(log.muleSummary()).sort(), ['NET-001', 'NET-002']);
   assert.equal(log.verify().ok, true);
   assert.equal(new CaseLog(log.path).verify().ok, true, 'log reloads from disk intact');

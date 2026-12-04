@@ -9,6 +9,7 @@
     "start": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/server.mjs",
     "load": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/load.mjs",
     "verify": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/verify.mjs",
+    "aml:large": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/aml-large.mjs",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.mjs"
   }
 }

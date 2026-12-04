@@ -14,7 +14,9 @@ const FIRST = ['Aiman', 'Siti', 'Wei Jie', 'Priya', 'Hafiz', 'Mei Ling', 'Arjun'
 const LAST = ['Tan', 'Lim', 'Abdullah', 'Rahman', 'Wong', 'Nair', 'Ismail', 'Chong', 'Singh', 'Hassan', 'Lee', 'Ibrahim', 'Raj', 'Ng', 'Yusof'];
 const COUNTRIES = ['MY', 'MY', 'MY', 'MY', 'MY', 'SG', 'ID', 'TH', 'CN'];
 
-export function generate(seed = 11) {
+// scale multiplies the ordinary background (customers, accounts, transfers, addresses). Scale 1 is the original dataset, unchanged.
+// Above 1 it also plants hub traps: entities everyone touches, which a sound grouping must not treat as a link.
+export function generate(seed = 11, { scale = 1 } = {}) {
   const r = rng(seed), ri = (a, b) => a + Math.floor(r() * (b - a + 1)), pick = a => a[Math.floor(r() * a.length)];
   const customers = [], accounts = [], transfers = [], truth = [];
   const money = x => Math.round(x * 100) / 100;
@@ -27,16 +29,16 @@ export function generate(seed = 11) {
 
   // --- ordinary customers --------------------------------------------------------------------
   const pool = [];
-  for (let i = 0; i < 400; i++) {
+  for (let i = 0; i < 400 * scale; i++) {
     const x = r(), c = customer({ risk: x < 0.04 ? 'high' : x < 0.2 ? 'medium' : 'low', pep: x > 0.99 });
     pool.push(account(c)); if (r() < 0.3) pool.push(account(c));
   }
   accounts.push({ id: 'CASH', customerId: null, kind: 'cash', openedAt: END - 3000 * DAY });
-  for (let i = 0; i < 6000; i++) {
+  for (let i = 0; i < 6000 * scale; i++) {
     const from = pick(pool); let to = pick(pool); if (to === from) to = pool[(pool.indexOf(to) + 1) % pool.length];
     send(from, to, 20 + r() * r() * 1780, END - r() * 180 * DAY);
   }
-  for (let i = 0; i < 900; i++) send('CASH', pick(pool), 100 + r() * 5900, END - r() * 180 * DAY);
+  for (let i = 0; i < 900 * scale; i++) send('CASH', pick(pool), 100 + r() * 5900, END - r() * 180 * DAY);
 
   // a busy, old merchant: many senders but not a mule
   const shop = fresh({ name: 'Kopitiam Supplies Sdn Bhd', risk: 'low', type: 'company' });
@@ -47,10 +49,10 @@ export function generate(seed = 11) {
   const deposits = (acct, n, startDay, spanDays, lo, hi) => {
     for (let i = 0; i < n; i++) send('CASH', acct, ri(lo, hi), END - startDay * DAY + (i * spanDays / Math.max(1, n - 1)) * DAY + r() * 0.2 * DAY);
   };
-  let s = fresh({ name: 'Rashid Karim', risk: 'high' }); deposits(s, 8, 45, 5.6, 8600, 9900); plant('structuring', s, false, '8 deposits in 6 days');
-  s = fresh({ name: 'Nadia Foo' }); deposits(s, 6, 22, 3, 8200, 9800); plant('structuring', s, false, '6 deposits in 3 days');
-  s = fresh({ name: 'Decoy four deposits' }); deposits(s, 4, 30, 3, 8600, 9900); plant('structuring', s, true, 'only 4 deposits');
-  s = fresh({ name: 'Decoy slow deposits' }); deposits(s, 6, 60, 36, 8600, 9900); plant('structuring', s, true, 'spread over 36 days');
+  let s = fresh({ name: 'Rashid Karim', risk: 'high' }); deposits(s, 8, 45, 5.6, 21500, 24750); plant('structuring', s, false, '8 deposits in 6 days');
+  s = fresh({ name: 'Nadia Foo' }); deposits(s, 6, 22, 3, 20500, 24500); plant('structuring', s, false, '6 deposits in 3 days');
+  s = fresh({ name: 'Decoy four deposits' }); deposits(s, 4, 30, 3, 21500, 24750); plant('structuring', s, true, 'only 4 deposits');
+  s = fresh({ name: 'Decoy slow deposits' }); deposits(s, 6, 60, 36, 21500, 24750); plant('structuring', s, true, 'spread over 36 days');
 
   // --- circular flows --------------------------------------------------------------------------
   const ring = (n, amount, startDay, gapH, shrink, owners = {}) => {
@@ -113,7 +115,7 @@ export function generate(seed = 11) {
     const p = '01' + String(++phone).padStart(9, '0'); phoneOf.set(c.id, p);
     ident(c.id, 'phone', p, ri2(150, 900));
     if (r2() < 0.7) ident(c.id, 'device', 'DEV-' + String(++dn).padStart(5, '0'), ri2(150, 900));
-    ident(c.id, 'address', 'ADDR-' + ri2(1, 200), ri2(150, 900));
+    ident(c.id, 'address', 'ADDR-' + ri2(1, 200 * scale), ri2(150, 900));
   }
   const persons = customers.filter(c => c.type !== 'company');
   const bg = [];
@@ -161,6 +163,32 @@ export function generate(seed = 11) {
   plant('id_ring', sharers(4, 'phone', '0123334444', 45), false, '4 customers on one phone');
   plant('id_ring', sharers(3, 'phone', '0125556666', 45), true, 'only 3 customers (a family)');
   plant('id_ring', sharers(6, 'address', 'ADDR-BLOCK9', 45), true, 'an address, not a phone or device');
+
+  // ===== phase 3: one customer behind several alerts (for case consolidation) ===================
+  // Faridah structures cash deposits, then passes money down a chain from the same account, and shares a phone with a sanctioned
+  // person. Three alerts, one real-world story. Added last so everything planted before is unchanged.
+  const far = person('Faridah Aziz'), fa = account(far);
+  deposits(fa, 7, 14, 4, 21000, 24600); plant('structuring', fa, false, 'same customer as a layering chain and a shared phone');
+  const fh = [fa, fresh(), fresh(), fresh()];
+  [[0, 30000, 8], [1, 29100, 7.75], [2, 28227, 7.5]].forEach(([i, amt, d]) => send(fh[i], fh[i + 1], amt, END - d * DAY));
+  plant('layering', fa, false, 'same customer as structuring and a shared phone');
+  ident(far.id, 'phone', phoneOf.get(s1.id), 60);
+  plant('sanctions', `${far.id}<>${s1.id}`, false, 'same customer as structuring and layering; shares a phone with a sanctioned person');
+  // ===== phase 4 (scale above 1 only): hub traps =================================================
+  // A payroll company pays salaries to a sixth of all customers, including the structuring subjects (a shared counterparty, never a link).
+  // A branch phone is registered to nine customers, two of them structuring subjects (an identifier everyone shares, never a link).
+  if (scale > 1) {
+    const r4 = rng(seed + 303), pick4 = a => a[Math.floor(r4() * a.length)];
+    const payroll = account(company('Mega Payroll Services Sdn Bhd'), { kind: 'business' });
+    const structSubjects = truth.filter(t => t.typology === 'structuring' && !t.decoy && /^AC-/.test(t.key)).slice(0, 2).map(t => t.key);
+    const payees = [...new Set([...structSubjects, ...pool.filter(() => r4() < 1 / 6)])];
+    for (const acct of payees) send(payroll, acct, 2500 + Math.floor(r4() * 2000), END - (3 + r4() * 20) * DAY);
+    const ownerOf = new Map(accounts.map(a => [a.id, a.customerId]));
+    const sharers9 = [...structSubjects.map(a => ownerOf.get(a)), ...Array.from({ length: 7 }, () => ownerOf.get(pick4(pool)))];
+    for (const cid of new Set(sharers9)) ident(cid, 'phone', '0129990000', 40);
+    plant('id_ring', 'phone:0129990000', false, 'branch phone on nine customers: an alert, but a hub that must not glue other alerts together');
+  }
+  transfers.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
 
   for (const c of customers) c.nameKey = norm(c.name);
   return { customers, accounts, transfers, identifiers, holdings, listed, truth, asOf: END, seed };

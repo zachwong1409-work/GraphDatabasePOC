@@ -146,7 +146,7 @@ WHERE all(h IN hs WHERE h.since <= $asOf)
 WITH p, l, co, hs, nodes(path) AS ns, reduce(e = 1.0, h IN hs | e * h.pct) AS eff
 WITH p, l, co, sum(eff) AS effective, max(size(hs)) AS layers,
      collect({ids: [n IN ns | n.id], pcts: [h IN hs | h.pct]}) AS chains
-WHERE layers >= 2 AND effective >= $uboMin
+WHERE layers >= 2 AND effective > $uboMin
 RETURN co.id + ':' + p.id AS key, [co.id, p.id] AS customers, l.id AS listId, l.name AS listName, l.list AS listKind,
        effective, layers, chains`.trim();
 

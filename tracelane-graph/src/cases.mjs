@@ -7,7 +7,8 @@ export const USERS = [
   { id: 'aisha', name: 'Aisha Rahman', role: 'analyst' },
   { id: 'daniel', name: 'Daniel Lim', role: 'analyst' },
   { id: 'priya', name: 'Priya Nair', role: 'approver' },
-  { id: 'marcus', name: 'Marcus Tan', role: 'approver' }
+  { id: 'marcus', name: 'Marcus Tan', role: 'approver' },
+  { id: 'huda', name: 'Nurul Huda', role: 'compliance_officer' }
 ];
 export const userOf = id => USERS.find(u => u.id === id) ?? null;
 const DECISIONS = new Set(['approve', 'refer', 'decline']);
@@ -18,8 +19,8 @@ const who = u => ({ id: u.id, name: u.name, role: u.role });
 // Append-only, hash-chained log of every case decision. Each record's hash covers the previous record's hash,
 // so editing or deleting an earlier record breaks verification of everything after it.
 export class CaseLog {
-  constructor(path = null) {
-    this.path = path; this.events = [];
+  constructor(path = null, clock = Date.now) {
+    this.path = path; this.clock = clock; this.events = [];
     if (path && existsSync(path)) for (const line of readFileSync(path, 'utf8').split('\n')) if (line.trim()) this.events.push(JSON.parse(line));
   }
   static #digest(e) {
@@ -28,7 +29,7 @@ export class CaseLog {
   }
   #append(fields) {
     const prev = this.events.at(-1)?.hash ?? 'GENESIS';
-    const e = { seq: this.events.length + 1, at: new Date().toISOString(), ...fields, prev };
+    const e = { seq: this.events.length + 1, at: new Date(this.clock()).toISOString(), ...fields, prev };
     e.hash = CaseLog.#digest(e);
     if (this.path) { mkdirSync(dirname(this.path), { recursive: true }); appendFileSync(this.path, JSON.stringify(e) + '\n'); }
     this.events.push(e);
@@ -92,35 +93,45 @@ export class CaseLog {
     return this.#append({ caseId: id, type: 'summary', decision: null, final: true, override: false, by: who(user), reason: '', snapshot: info });
   }
 
-  // Review cases for mule networks (caseId 'MULE:NET-001') and AML typology alerts (caseId 'AML:<alert id>'). An analyst
-  // escalates or dismisses; only a different approver can mark an escalated case as filed. Dismissing needs a reason because
-  // it is the decision that is hardest to defend later.
+  // Review cases for mule networks (caseId 'MULE:NET-001') and AML typology alerts (caseId 'AML:<alert id>'), following BNM's
+  // internal STR route (BNM/RH/PD 030-14, paras 22.2.1 to 22.2.7):
+  //   analyst: escalate (raises an internal STR, starts the review clock) or dismiss (reason needed)
+  //   Compliance Officer: establish suspicion (starts the submission clock), or record no reasonable grounds (reason kept on file),
+  //   then mark submitted (optional BNM reference). The officer has sole discretion (22.2.7), so no second person is required.
+  // Events written before the Compliance Officer role existed (an approver filing an escalated case) still read the same way.
   reviewState(prefix, type, id) {
-    let s = { status: 'open', by: null, at: null, reason: '', filedBy: null };
+    const open = { status: 'open', by: null, at: null, reason: '', filedBy: null, raisedAt: null, suspicionAt: null, suspicionBy: null, closedAt: null, closedBy: null, closeReason: '', filedAt: null, reference: '' };
+    let s = open;
     for (const e of this.forCase(prefix + id)) if (e.type === type) {
-      if (e.decision === 'escalate') s = { status: 'escalated', by: e.by, at: e.at, reason: e.reason, filedBy: null };
-      else if (e.decision === 'dismiss') s = { status: 'dismissed', by: e.by, at: e.at, reason: e.reason, filedBy: null };
-      else if (e.decision === 'file') s = { ...s, status: 'filed', filedBy: e.by, at: e.at };
-      else if (e.decision === 'reopen') s = { status: 'open', by: null, at: e.at, reason: '', filedBy: null };
+      if (e.decision === 'escalate') s = { ...open, status: 'escalated', by: e.by, at: e.at, reason: e.reason, raisedAt: e.at };
+      else if (e.decision === 'dismiss') s = { ...open, status: 'dismissed', by: e.by, at: e.at, reason: e.reason };
+      else if (e.decision === 'establish') s = { ...s, status: 'suspicion', suspicionAt: e.at, suspicionBy: e.by, at: e.at };
+      else if (e.decision === 'no_grounds') s = { ...s, status: 'no_grounds', closedAt: e.at, closedBy: e.by, closeReason: e.reason, at: e.at };
+      else if (e.decision === 'file') s = { ...s, status: 'filed', filedBy: e.by, at: e.at, filedAt: e.at, reference: e.reason };
+      else if (e.decision === 'reopen') s = { ...open, at: e.at };
     }
     return s;
   }
   #review(prefix, type, id, user, action, reason, snapshot, noun) {
     if (!user) throw err(401, 'Choose who you are acting as');
-    const s = this.reviewState(prefix, type, id), text = String(reason ?? '').trim().slice(0, 500);
+    const s = this.reviewState(prefix, type, id), text = String(reason ?? '').trim().slice(0, 500), co = user.role === 'compliance_officer';
     if (action === 'escalate' || action === 'dismiss') {
       if (s.status !== 'open') throw err(409, `This ${noun} already has a decision. Reopen it first.`);
       if (text.length < 10) throw err(400, 'Give a reason of at least 10 characters');
+    } else if (action === 'establish' || action === 'no_grounds') {
+      if (!co) throw err(403, 'Only the Compliance Officer can decide whether there is suspicion');
+      if (s.status !== 'escalated') throw err(409, `Only an ${noun} raised as an internal report can be evaluated`);
+      if (action === 'no_grounds' && text.length < 10) throw err(400, 'Document why there are no reasonable grounds (at least 10 characters)');
     } else if (action === 'file') {
-      if (s.status !== 'escalated') throw err(409, `Only an escalated ${noun} can be marked as filed`);
-      if (user.role !== 'approver') throw err(403, 'Only an approver can mark a report as filed');
-      if (user.id === s.by.id) throw err(403, 'The person who escalated it cannot also approve filing');
+      if (!co) throw err(403, 'Only the Compliance Officer can mark a report as submitted');
+      if (s.status !== 'suspicion') throw err(409, `Establish suspicion first. Only then can the report on this ${noun} be marked as submitted`);
     } else if (action === 'reopen') {
       if (s.status === 'open') throw err(409, `This ${noun} is already open`);
-      if (s.status === 'filed') throw err(409, 'A filed report cannot be reopened here');
-      if (user.role !== 'approver' && s.by.id !== user.id) throw err(403, 'Only the person who decided, or an approver, can reopen');
+      if (s.status === 'filed') throw err(409, 'A submitted report cannot be reopened here');
+      if (s.status === 'suspicion') throw err(409, 'Suspicion has been established. Submit the report instead of reopening');
+      if (user.role !== 'approver' && !co && s.by.id !== user.id) throw err(403, 'Only the person who decided, an approver or the Compliance Officer can reopen');
       if (text.length < 5) throw err(400, 'Give a reason for reopening');
-    } else throw err(400, 'Action must be escalate, dismiss, file or reopen');
+    } else throw err(400, 'Action must be escalate, dismiss, establish, no_grounds, file or reopen');
     return this.#append({ caseId: prefix + id, type, decision: action, final: true, override: false, by: who(user), reason: text, snapshot });
   }
   reviewSummary(prefix, type) {
@@ -133,6 +144,30 @@ export class CaseLog {
   amlState(alertId) { return this.reviewState('AML:', 'aml_review', alertId); }
   amlReview(alertId, user, action, reason, snapshot = null) { return this.#review('AML:', 'aml_review', alertId, user, action, reason, snapshot, 'alert'); }
   amlSummary() { return this.reviewSummary('AML:', 'aml_review'); }
+
+  // Cases that group several alerts. A case is a computed view and only gets a stable identity when someone first acts on it:
+  // every event records the member alerts at that moment, and a later grouping that overlaps those members keeps the same case.
+  caseState(id) { return this.reviewState('CASE:', 'case_review', id); }
+  caseReview(id, user, action, reason, members) { return this.#review('CASE:', 'case_review', id, user, action, reason, { members: [...members] }, 'case'); }
+  caseSummary() { return this.reviewSummary('CASE:', 'case_review'); }
+  actedCases() {
+    const out = new Map();
+    for (const e of this.events) if ((e.type === 'case_review' || e.type === 'case_split') && e.snapshot?.members) {
+      const id = e.caseId.slice(5), prev = out.get(id);
+      out.set(id, { id, seq: prev?.seq ?? e.seq, members: new Set(e.snapshot.members) });
+    }
+    return [...out.values()];
+  }
+  // An analyst says an alert does not belong with the others. It is never grouped again (there is no undo; its own review still works).
+  caseSplit(id, user, alertId, reason, members) {
+    if (!user) throw err(401, 'Choose who you are acting as');
+    const text = String(reason ?? '').trim().slice(0, 500);
+    if (text.length < 10) throw err(400, 'Say why this alert is not related (at least 10 characters)');
+    if (!members.includes(alertId)) throw err(400, 'That alert is not in this case');
+    if (members.length < 3) throw err(409, 'Removing it would leave a single alert, so this is no longer a case');
+    return this.#append({ caseId: 'CASE:' + id, type: 'case_split', decision: 'split', final: true, override: false, by: who(user), reason: text, snapshot: { alertId, members: [...members] } });
+  }
+  caseSplits() { return new Set(this.events.filter(e => e.type === 'case_split').map(e => e.snapshot.alertId)); }
 
   // An analyst disputes an entity-resolution merge. Recorded for audit; applied when the data is next resolved.
   flag(clusterId, user, reason) {

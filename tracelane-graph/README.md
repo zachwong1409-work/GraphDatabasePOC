@@ -37,3 +37,40 @@ npm.cmd start         # then open http://127.0.0.1:8600
 | `scripts/verify.mjs` | Compares Aura with the twin, answer for answer |
 
 `npm test` runs the offline tests (no database needed).
+
+## Where the graph lives: local, cloud or your own server
+
+One setting, `TRACELANE_GRAPH`, in `.env` or the environment:
+
+| Value | Meaning |
+|---|---|
+| `auto` (default) | Neo4j if `NEO4J_URI`, `NEO4J_USERNAME` and `NEO4J_PASSWORD` are all set, otherwise the in-memory engine |
+| `memory` | In-memory engine only. Local, offline, ignores any Neo4j credentials |
+| `neo4j` | Neo4j for everything, including the AML pages. Stops at startup if credentials are missing; it never falls back to memory quietly |
+
+`NEO4J_URI` decides whether Neo4j is cloud or yours: a `*.databases.neo4j.io` address is Aura; anything else is treated as self-hosted (for example `bolt://localhost:7687` for a local Docker Neo4j, or `neo4j+s://...` with a private certificate via `NEO4J_CA_FILE`). Tested once against a local Docker `neo4j:5.26-community` (loan load, `verify`, AML load, grouping and detections all matched memory). That is a plain local container with no TLS, not a bank's environment.
+
+Try it: `docker run -d --name tracelane-neo4j-local -p 127.0.0.1:7688:7687 -e NEO4J_AUTH=neo4j/<password> neo4j:5.26-community`, then set `TRACELANE_GRAPH=neo4j`, `NEO4J_URI=bolt://127.0.0.1:7688`, `NEO4J_USERNAME=neo4j`, `NEO4J_PASSWORD=<password>` in the shell (not in a committed file).
+
+The AML pages follow `TRACELANE_GRAPH=neo4j`. `TRACELANE_AML_ENGINE=memory|neo4j` overrides that for the AML pages alone (the old value `aura` still works). In Neo4j mode they read the dataset loaded by `npm.cmd run aml:large -- --load --yes` (`TRACELANE_AML_SCALE`, default 20) and answer 503 with a reason if it is missing or different.
+
+The header, Home page and Model page show the current mode.
+
+## AI assistance (off by default)
+
+`TRACELANE_AI=off|openai|bedrock`. Three features, all on the AML pages. A person decides everything; the model never closes, dismisses, escalates or files anything.
+
+| Feature | Where | What the model does | Guard |
+|---|---|---|---|
+| Drafts | Case and alert pages: **Case note**, **Draft report** | Writes narrative text from the case facts | Used only if every number and identifier in it is in the facts; otherwise the fixed template is used and says so |
+| Review order | Cases page: **Suggest an order** | Reorders open items and gives a reason | Must name only known open items; otherwise rule order is used |
+| Ask the graph | Typology alerts page (needs `TRACELANE_GRAPH=neo4j`) | Turns a question into one Cypher query | One read-only statement over `Aml*` labels, a LIMIT, a time limit, shown before the result, and refused queries are never run |
+
+Settings (put keys in the shell or a git-ignored `.env`, never in a committed file):
+- **OpenAI:** `OPENAI_API_KEY`, `OPENAI_MODEL` (required, no default), optional `OPENAI_BASE_URL` for an approved gateway.
+- **Bedrock:** `AWS_REGION`, `BEDROCK_MODEL_ID` (required), and `AWS_BEARER_TOKEN_BEDROCK` or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ `AWS_SESSION_TOKEN`). Uses the Converse API.
+- With sign-in required, an external service is refused unless `TRACELANE_AI_ALLOW_EXTERNAL=yes`, because STR content is confidential (BNM/RH/PD 030-14 paras 22.2.9 and 23.1).
+
+Prompts leave this process when someone clicks a button; nothing is sent in the background. The case log records who asked, which writer produced the text and a hash of the facts, not the text itself (ask-the-graph also logs the question and query).
+
+Tested with stubbed services and a local mock of the OpenAI API. **Not tested against real OpenAI or Bedrock**: that needs your keys, and SigV4 signing is checked only against the AWS documentation's key-derivation example, not a live call.

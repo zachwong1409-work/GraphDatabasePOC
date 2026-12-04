@@ -7,7 +7,7 @@ import { scryptSync, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 import { USERS, userOf as demoUser } from './cases.mjs';
 
-const ROLES = new Set(['analyst', 'approver']);
+const ROLES = new Set(['analyst', 'approver', 'compliance_officer']);
 export const MIN_PASSWORD = 12;
 const err = (code, msg) => Object.assign(new Error(msg), { code });
 

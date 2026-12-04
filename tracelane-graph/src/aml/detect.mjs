@@ -4,22 +4,25 @@ export const DAY = 864e5;
 export const HOUR = 36e5;
 
 export const P = {
-  // phase 1 - structuring: cash deposits just under the reporting limit, clustered in time
-  limit: 10000, band: 0.8, windowMs: 7 * DAY, n: 5, total: 40000,
+  // phase 1 - structuring: cash deposits just under the daily cash threshold, clustered in time.
+  // limit = BNM's cash threshold report (CTR) trigger of RM25,000 per account per day (policy document AML/CFT/CPF and TFS for FIs,
+  // issued 5 Feb 2024, para 21.3.1). Confirm it is still current before relying on it.
+  limit: 25000, band: 0.8, windowMs: 7 * DAY, n: 5, total: 100000,
   // circular flow: money returns to its origin through 3-4 hops at about the same amount
   circleMin: 2000, circleMs: 14 * DAY, tol: 0.10,
   // layering: fast pass-through chain, each hop forwards nearly everything within a day
   passMin: 5000, passMs: 24 * HOUR, keep: 0.9,
   // mule: a young account gathers many senders, then forwards most of it on quickly
   weekMs: 7 * DAY, ageMs: 60 * DAY, muleSenders: 6, outMs: 72 * HOUR, share: 0.8,
-  // phase 2 - hidden ownership: effective share at which a listed person counts as the beneficial owner
+  // phase 2 - hidden ownership: a listed person counts as beneficial owner above this effective share. BNM para 14A.9.6(a) says
+  // "more than twenty-five percent", so exactly 25% does not qualify.
   uboMin: 0.25,
   // shared identifier ring: customers on one phone or device
   ringMin: 4
 };
 
 export const TYPOLOGIES = {
-  structuring: { phase: 1, label: 'Structuring', blurb: 'Cash deposits just under the reporting limit, in a short window' },
+  structuring: { phase: 1, label: 'Structuring', blurb: 'Cash deposits just under the RM25,000 daily cash threshold, in a short window' },
   cycle: { phase: 1, label: 'Circular flow', blurb: 'Money returns to where it started, at about the same amount' },
   layering: { phase: 1, label: 'Layering chain', blurb: 'Large amount passed along account to account within hours' },
   mule: { phase: 1, label: 'Mule account', blurb: 'New account collects from many senders, forwards it on fast' },
@@ -44,7 +47,9 @@ export function shape(typology, f) {
   const total = Math.round(f.total * 100) / 100;
   const hops = typology === 'cycle' || typology === 'layering' ? f.transfers.length : null;
   const count = typology === 'structuring' || typology === 'mule' ? f.count : null;
-  return { id: alertId(typology, key), typology, key, accounts, customers: [], transfers, total, hops, count, effective: null, listName: null, evidence: null, risky: false };
+  // subjects: the accounts the alert is about. The rest of `accounts` are counterparties (senders, destinations, cash).
+  const subjects = typology === 'structuring' || typology === 'mule' ? [key] : accounts.filter(x => x !== 'CASH');
+  return { id: alertId(typology, key), typology, key, accounts, subjects, customers: [], transfers, total, hops, count, effective: null, listName: null, evidence: null, risky: false };
 }
 
 function shapeNetwork(typology, f) {
@@ -74,7 +79,7 @@ function shapeNetwork(typology, f) {
     for (const c of customers) link(c, f.key, 'uses');
   }
   edges.sort((a, b) => (a.source + '>' + a.target).localeCompare(b.source + '>' + b.target));
-  return { id: alertId(typology, f.key), typology, key: f.key, accounts: [], customers, transfers: [], total: null, hops, count, effective,
+  return { id: alertId(typology, f.key), typology, key: f.key, accounts: [], subjects: [], customers, transfers: [], total: null, hops, count, effective,
     listName: f.listName ?? null, risky, evidence: { edges, extra: [...extra.values()].sort((a, b) => a.id.localeCompare(b.id)) } };
 }
 

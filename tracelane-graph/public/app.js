@@ -21,7 +21,7 @@ const statusChip = id => {
   if (x.status === 'pending_approval') return '<span class="chip refer"><b aria-hidden="true">…</b>Awaiting approval</span>';
   return x.status === 'decided' ? `<span class="chip ${x.decision}"><b aria-hidden="true">${GLYPH[x.decision]}</b>${DECIDED[x.decision]}</span>` : '';
 };
-const roleName = r => r === 'approver' ? 'Approver' : 'Analyst';
+const roleName = r => r === 'approver' ? 'Approver' : r === 'compliance_officer' ? 'Compliance Officer' : 'Analyst';
 const meUser = () => S.users.find(u => u.id === S.me);
 const ago = t => new Date(t).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 async function loadCases() {
@@ -53,12 +53,14 @@ document.querySelector('#theme').onclick = () => {
 /* global search */
 document.querySelector('#gsearch').onsubmit = e => { e.preventDefault(); const q = document.querySelector('#gq').value.trim(); location.hash = '#/applications?q=' + encodeURIComponent(q); };
 
+// the one place that words the data source: local (memory), cloud (Aura) or self-hosted Neo4j
+const engineLabel = s => s.engine === 'neo4j' ? (s.error ? 'Neo4j offline' : s.mode.short + ' · ' + s.mode.place) : 'In-memory engine · local';
 async function refreshStatus() {
   S.status = await api('/status');
   const s = S.status, e = document.querySelector('#engine');
   e.className = 'engine' + (s.engine === 'neo4j' && !s.error ? '' : ' warn');
-  e.textContent = s.engine === 'neo4j' ? (s.error ? 'Neo4j offline' : 'Neo4j Aura · live') : 'In-memory engine';
-  e.title = s.engine === 'neo4j' ? (s.error ? 'Neo4j not reachable' : `Neo4j AuraDB · ${s.database}`) : 'No Neo4j connected';
+  e.textContent = engineLabel(s);
+  e.title = s.engine === 'neo4j' ? (s.error ? 'Neo4j not reachable' : `${s.mode.short} · ${s.database}`) : (s.mode.requested === 'memory' ? 'Set to the in-memory engine (TRACELANE_GRAPH=memory)' : 'No Neo4j connected');
   e.insertAdjacentHTML('afterbegin', '<i></i>');
   return s;
 }
@@ -80,6 +82,8 @@ const ITEM = {
   dealers: { label: 'Dealers', href: '#/dealers', icon: '<path d="M3 9l1.5-4.5h11L17 9M3 9v7h14V9M3 9h14M8 16v-4h4v4"/>' },
   report: { label: 'Pilot report', href: '#/report', icon: '<path d="M4 16V9M10 16V4M16 16v-5"/>' },
   mule: { label: 'Mule networks', href: '#/mule', icon: '<circle cx="4" cy="10" r="2"/><circle cx="16" cy="5" r="2"/><circle cx="16" cy="15" r="2"/><circle cx="10" cy="10" r="2"/><path d="M6 10h2M12 9l2.5-3M12 11l2.5 3"/>' },
+  cases: { label: 'Cases', href: '#/cases', icon: '<circle cx="6" cy="6" r="2.4"/><circle cx="14" cy="6" r="2.4"/><circle cx="10" cy="14.500" r="2.4"/><path d="M8 6h4M7 8l2 4.200M13 8l-2 4.200"/>' },
+  due: { label: 'Reports due', href: '#/due', icon: '<circle cx="10" cy="10" r="7"/><path d="M10 6v4.2l2.8 1.6"/>' },
   aml: { label: 'Typology alerts', href: '#/aml', icon: '<path d="M10 3 17.5 16h-15z"/><path d="M10 8.5v3.2M10 13.700v.1"/>' },
   identity: { label: 'Identity matching', href: '#/identity', icon: '<circle cx="6" cy="10" r="3.2"/><circle cx="14" cy="10" r="3.2"/>' },
   audit: { label: 'Audit log', href: '#/audit', icon: '<path d="M5 3.5h10v13H5z"/><path d="M8 8l1.2 1.2L12 6.6M8 13h4"/>' },
@@ -88,7 +92,7 @@ const ITEM = {
 };
 const APPS = [
   { id: 'loan', name: 'Loan approval', blurb: 'Catch fraud rings in loan applications and decide with the evidence in front of you.', items: ['loan', 'applications', 'check', 'dealers', 'report'] },
-  { id: 'aml', name: 'AML investigation', blurb: 'Find mule account networks and typology alerts (structuring, circular flow, sanctions, hidden ownership), and draft suspicious transaction reports.', items: ['mule', 'aml'] },
+  { id: 'aml', name: 'AML investigation', blurb: 'Find mule account networks and typology alerts (structuring, circular flow, sanctions, hidden ownership), and draft suspicious transaction reports.', items: ['mule', 'aml', 'cases', 'due'] },
   { id: 'platform', name: 'Platform', blurb: 'Shared tools: identity matching, the audit log, the model description and the rules.', items: ['identity', 'audit', 'model', 'how'] }
 ];
 const LOCKED = new Set(['applications', 'mule']); // work queues: never hideable, so waiting work cannot be buried
@@ -117,7 +121,7 @@ navEl.addEventListener('change', e => {
   const v = e.target.dataset.vis; if (!v || LOCKED.has(v)) return;
   const h = new Set(pref('tl-hidden', [])); e.target.checked ? h.delete(v) : h.add(v); store.set('tl-hidden', JSON.stringify([...h]));
 });
-const routes = [[/^#\/loan$/, overview], [/^#\/start$/, start], [/^#\/applications$/, applications], [/^#\/app\/([\w-]+)$/, m => investigate(m[1])], [/^#\/check$/, check], [/^#\/model$/, model], [/^#\/dealers$/, dealers], [/^#\/mule$/, mule], [/^#\/aml$/, amlAlerts], [/^#\/aml\/(.+)$/, m => amlCase(decodeURIComponent(m[1]))], [/^#\/mule\/(NET-\d+)$/, m => muleCase(m[1])], [/^#\/identity$/, identity], [/^#\/report$/, report], [/^#\/audit$/, audit], [/^#\/file\/([\w-]+)$/, m => caseFile(m[1])], [/^#\/how$/, how], [/^#?\/?$/, home]];
+const routes = [[/^#\/loan$/, overview], [/^#\/start$/, start], [/^#\/applications$/, applications], [/^#\/app\/([\w-]+)$/, m => investigate(m[1])], [/^#\/check$/, check], [/^#\/model$/, model], [/^#\/dealers$/, dealers], [/^#\/mule$/, mule], [/^#\/aml$/, amlAlerts], [/^#\/due$/, reportsDue], [/^#\/cases$/, amlCases], [/^#\/cases\/(.+)$/, m => caseView(decodeURIComponent(m[1]))], [/^#\/aml\/(.+)$/, m => amlCase(decodeURIComponent(m[1]))], [/^#\/mule\/(NET-\d+)$/, m => muleCase(m[1])], [/^#\/identity$/, identity], [/^#\/report$/, report], [/^#\/audit$/, audit], [/^#\/file\/([\w-]+)$/, m => caseFile(m[1])], [/^#\/how$/, how], [/^#?\/?$/, home]];
 async function route() {
   const h = location.hash || '#/', pathOnly = h.split('?')[0], cur = keyOf(pathOnly);
   S.cur = cur;
@@ -144,12 +148,12 @@ const shortcut = k => `<a class="sc2" href="${ITEM[k].href}"><span class="ic ${a
 async function home() {
   // each widget loads independently: one failure shows "unavailable" for that widget only, never a zero
   const get = p => api(p).catch(e => { if (e.signin) throw e; return null; });
-  const [o, list, m, al] = await Promise.all([get('/overview'), get('/applications?filter=saved&limit=60'), get('/mule'), get('/aml')]);
+  const [o, list, m, al, due, cs] = await Promise.all([get('/overview'), get('/applications?filter=saved&limit=60'), get('/mule'), get('/aml'), get('/reports-due'), get('/aml/cases')]);
   if (list) { S.saved = list.rows; setBadge(); }
   const pending = list ? list.rows.filter(r => !isDone(r.id)) : null, awaiting = Object.values(S.cases).filter(c => c.status === 'pending_approval').length;
   const st = n => m?.states[n.id]?.status ?? 'open', b = o?.backtest, me = meUser();
-  const muleOpen = m ? m.nets.filter(n => st(n) === 'open').length : null, muleEsc = m ? m.nets.filter(n => st(n) === 'escalated').length : null;
-  const amlOpen = al ? al.alerts.filter(a => a.status === 'open').length : null, escTotal = m && al ? muleEsc + al.alerts.filter(a => a.status === 'escalated').length : null;
+  const muleOpen = m ? m.nets.filter(n => st(n) === 'open').length : null;
+  const amlOpen = al ? al.alerts.filter(a => a.status === 'open').length : null;
   const tile = (label, v, sub, href, tip, hot) => `<div class="kpi"><div class="l">${label} ${info(tip)}</div><div class="v ${hot && v ? 'bad' : ''}">${v ?? '–'}</div><div class="s">${v === null ? 'unavailable right now' : `<a href="${href}">${sub} →</a>`}</div></div>`;
   const use = pref('tl-use', {}), DEF = ['applications', 'mule', 'report', 'check', 'dealers', 'identity'];
   const freq = [...new Set([...Object.keys(use).filter(k => ITEM[k] && appOf(k)).sort((a, c) => use[c] - use[a]), ...DEF])].slice(0, 6);
@@ -158,7 +162,7 @@ async function home() {
   const nets = m ? [...m.nets].sort((a, c) => c.outboundTotal - a.outboundTotal).slice(0, 5) : [], maxOut = Math.max(1, ...nets.map(n => n.outboundTotal));
   const ctl = [[S.chain?.ok, 'Audit log', S.chain ? (S.chain.ok ? `Verified · ${S.chain.count} records` : `Broken at record ${S.chain.brokenAt}`) : 'Unavailable'],
     [S.auth.required, 'Sign-in', S.auth.required ? 'Password sign-in required' : 'Demo mode · anyone can pick an identity'],
-    [S.status.engine === 'neo4j' && !S.status.error, 'Graph engine', S.status.engine === 'neo4j' ? (S.status.error ? 'Neo4j offline' : 'Neo4j Aura · live') : 'In-memory engine'],
+    [S.status.engine === 'neo4j' && !S.status.error, 'Graph engine', engineLabel(S.status) + (S.status.mode.aml === 'neo4j' ? ' · AML pages on Neo4j' : '')],
     [true, 'Data', 'Synthetic only · no real customer data']];
   const banner = store.get('tl-start-hide') === '1' ? '' : `<section class="card banner" id="banner"><div><b>New to TraceLane?</b><p class="muted">A five-step walkthrough takes about two minutes and uses the demo data.</p></div><span class="grow"></span><a class="btn" href="#/start">Get started</a><button type="button" class="ghost sm" id="bannerx" aria-label="Hide this">Hide</button></section>`;
   main.innerHTML = `<div class="pagehead"><div><h1>Home</h1><p class="sub">${me ? esc(me.name) + ' · ' + roleName(me.role) + ' · ' : ''}Synthetic demo data</p></div><a class="btn" href="#/check">+ New application</a></div>${banner}
@@ -168,14 +172,11 @@ async function home() {
         ${tile('Overrides awaiting approval', list ? awaiting : null, 'See applications', '#/applications', 'Decisions that go against the recommendation and need a second person to approve.', true)}
         ${tile('Mule cases open', muleOpen, 'Open networks', '#/mule', 'Network cases with no decision yet.', true)}
         ${tile('Typology alerts open', amlOpen, 'Open alerts', '#/aml', 'Structuring, circular flow, layering, mule account, sanctions, hidden ownership and shared-identifier alerts with no decision yet.', true)}
-        ${tile('Escalated, not filed', escTotal, 'Review escalations', '#/mule', 'Mule cases and typology alerts escalated by an analyst and waiting for an approver to mark the report as filed.', true)}</div></div></section>
-      <section class="card"><header><h2>Replay on the demo data ${info('Each application is scored using only what was known on its day. Of the fraudulent applications that passed credit policy, this is what the graph would have done. The data is synthetic, so this shows the mechanics, not real accuracy.')}</h2><span class="grow"></span><a class="more" href="#/report">Pilot report</a></header><div class="body">${b ? `
-        <div class="stats3"><div><div class="v">${pct(b.recall)}</div><div class="l">caught on day one</div></div><div><div class="v">${b.caughtByGraph}<small> of ${b.fraudPassedRules}</small></div><div class="l">fraud referred</div></div><div><div class="v">${b.falseReferrals}</div><div class="l">false referrals</div></div></div>
-        <div class="split" role="img" aria-label="Caught ${b.caughtByGraph}, first in ring ${early}, lone fraud ${lone}"><div style="background:var(--accent);flex:${b.caughtByGraph}">${b.caughtByGraph}</div><div style="background:var(--split-early);flex:${early}">${early}</div><div style="background:var(--split-lone);color:var(--ink);flex:${lone}">${lone}</div></div>
-        <div class="legend"><span><i style="background:var(--accent)"></i>Referred</span><span><i style="background:var(--split-early)"></i>First in ring</span><span><i style="background:var(--split-lone)"></i>Lone fraud</span></div>
-        ${b.byRing?.length ? b.byRing.map(r => `<div class="hbar"><span>${esc(r.name.replace(/ \(.*\)/, ''))}</span><span class="track"><i style="width:${r.caught / r.passedRules * 100}%"></i></span><span class="n">${r.caught}/${r.passedRules}</span></div>`).join('') : ''}` : '<div class="empty muted">Replay unavailable right now.</div>'}</div></section>
-      <section class="card"><header><h2>Fraud networks ${info('Groups of applications joined by shared phones, devices or bank accounts. Money financed through each network, with the darker part approved after the graph could have flagged it.')}</h2><span class="grow"></span><a class="more" href="#/loan">Loan overview</a></header>
-        <div>${o ? o.rings.map(r => ringRow(r, maxEx)).join('') + `<p class="foot">${myrM(exposure)} financed through ${o.rings.length} networks</p>` : '<div class="empty muted">Unavailable right now.</div>'}</div></section>
+        ${tile('Cases', cs ? cs.cases.length : null, cs ? `${cs.cases.reduce((n, c) => n + c.alerts.length, 0)} alerts grouped` : 'Open cases', '#/cases', 'Alerts about the same customer, account, phone or device grouped into one case, so they are reviewed once.', false)}
+        ${tile('Reports overdue', due ? due.tiles.overdue : null, 'Open reports due', '#/due', 'Internal reports past their deadline: waiting too long for the Compliance Officer, or suspicion established but not yet submitted.', true)}
+        ${tile('Waiting for officer', due ? due.tiles.waitingReview : null, 'Open reports due', '#/due', 'Internal reports raised by an analyst and waiting for the Compliance Officer to decide.', false)}</div></div></section>
+      <section class="card herocard"><header><h2>Network map ${info('The most urgent network, drawn from the data. Loan rings: an approved-on-paper applicant and the red route to confirmed fraud. Mule networks: where the money came from, which accounts it passed through, and where it left. Select a node to open the case.')}</h2><span class="grow"></span><div class="seg" role="group" aria-label="Choose a map"><button type="button" data-hm="loan" class="on" aria-pressed="true">Loan rings</button><button type="button" data-hm="mule" aria-pressed="false">Mule networks</button></div></header>
+        <div id="homemap" style="min-height:380px;display:flex;flex-direction:column"></div><p class="foot" id="homemapcap" style="margin:0;padding:10px 18px"></p></section>
     </div><div class="col">
       <section class="card"><header><h2>Frequently used ${info('Built from the pages you open most in this browser. Until you have a history it shows a sensible starting set.')}</h2><span class="grow"></span><button type="button" class="ghost sm" id="allbtn" aria-expanded="false" aria-controls="allapps">All apps</button></header>
         <div class="body"><div class="sc2grid">${freq.map(shortcut).join('')}</div>
@@ -184,7 +185,40 @@ async function home() {
         <div>${m ? nets.map(n => `<a class="mrow" href="#/mule/${esc(n.id)}"><b>${esc(n.id)}</b><span class="xbar" role="img" aria-label="${myrM(n.outboundTotal)} left the network"><i style="width:${n.outboundTotal / maxOut * 100}%"></i></span><span class="amt">${myrM(n.outboundTotal)}</span>${mchip(st(n))}</a>`).join('') || '<div class="empty muted">No network cases.</div>' : '<div class="empty muted">Unavailable right now.</div>'}</div></section>
       <section class="card"><header><h2>Control health ${info('The state of the safeguards, read live. Anything not in place is shown as such.')}</h2><span class="grow"></span><a class="more" href="#/model">Model and controls</a></header>
         <div class="body ctl">${ctl.map(([ok, name, text]) => `<div><i class="dot ${ok ? 'ok' : 'warn'}" aria-hidden="true"></i><b>${name}</b><span class="muted">${esc(text)}</span></div>`).join('')}</div></section>
-    </div></div>`;
+    </div></div>
+    <div class="dash2" style="margin-top:14px">
+      <section class="card"><header><h2>Replay on the demo data ${info('Each application is scored using only what was known on its day. Of the fraudulent applications that passed credit policy, this is what the graph would have done. The data is synthetic, so this shows the mechanics, not real accuracy.')}</h2><span class="grow"></span><a class="more" href="#/report">Pilot report</a></header><div class="body">${b ? `
+        <div class="stats3"><div><div class="v">${pct(b.recall)}</div><div class="l">caught on day one</div></div><div><div class="v">${b.caughtByGraph}<small> of ${b.fraudPassedRules}</small></div><div class="l">fraud referred</div></div><div><div class="v">${b.falseReferrals}</div><div class="l">false referrals</div></div></div>
+        <div class="split" role="img" aria-label="Caught ${b.caughtByGraph}, first in ring ${early}, lone fraud ${lone}"><div style="background:var(--accent);flex:${b.caughtByGraph}">${b.caughtByGraph}</div><div style="background:var(--split-early);flex:${early}">${early}</div><div style="background:var(--split-lone);color:var(--ink);flex:${lone}">${lone}</div></div>
+        <div class="legend"><span><i style="background:var(--accent)"></i>Referred</span><span><i style="background:var(--split-early)"></i>First in ring</span><span><i style="background:var(--split-lone)"></i>Lone fraud</span></div>
+        ${b.byRing?.length ? b.byRing.map(r => `<div class="hbar"><span>${esc(r.name.replace(/ \(.*\)/, ''))}</span><span class="track"><i style="width:${r.caught / r.passedRules * 100}%"></i></span><span class="n">${r.caught}/${r.passedRules}</span></div>`).join('') : ''}` : '<div class="empty muted">Replay unavailable right now.</div>'}</div></section>
+      <section class="card"><header><h2>Fraud networks ${info('Groups of applications joined by shared phones, devices or bank accounts. Money financed through each network, with the darker part approved after the graph could have flagged it.')}</h2><span class="grow"></span><a class="more" href="#/loan">Loan overview</a></header>
+        <div>${o ? o.rings.map(r => ringRow(r, maxEx)).join('') + `<p class="foot">${myrM(exposure)} financed through ${o.rings.length} networks</p>` : '<div class="empty muted">Unavailable right now.</div>'}</div></section>
+    </div>`;
+  const star = pending?.[0] ?? list?.rows[0], topNet = nets[0];
+  const paintMap = async mode => {
+    const box = document.querySelector('#homemap'), cap = document.querySelector('#homemapcap'), turn = paintMap.n = (paintMap.n || 0) + 1;
+    document.querySelectorAll('[data-hm]').forEach(b => { const on = b.dataset.hm === mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+    box.innerHTML = '<div class="empty muted">Loading the map…</div>'; cap.innerHTML = '';
+    try {
+      if (mode === 'loan') {
+        if (!star) { box.innerHTML = '<div class="empty muted">No referred applications.</div>'; return; }
+        const [g, d] = await Promise.all([api(`/applications/${star.id}/graph`), api('/applications/' + star.id)]);
+        if (turn !== paintMap.n) return;
+        box.innerHTML = '<div class="canvas compact hud" id="hero" role="group" aria-label="Relationship map of a referred application" style="flex:1;min-height:380px"></div>';
+        renderGraph(document.querySelector('#hero'), g, { focusId: star.id, path: d.today.fraudPaths[0]?.path, reviewAt: S.status.reviewAt, onPick: n => location.hash = '#/app/' + n.id });
+        cap.innerHTML = `Top referred application: <a href="#/app/${esc(star.id)}">${esc(star.name)} →</a>`;
+      } else {
+        if (!topNet) { box.innerHTML = `<div class="empty muted">${m ? 'No network cases.' : 'Unavailable right now.'}</div>`; return; }
+        const c = await api('/mule/' + topNet.id);
+        if (turn !== paintMap.n) return;
+        box.innerHTML = `<div class="body">${flowSVG(c.net)}</div>`;
+        cap.innerHTML = `Largest network by money out: <a href="#/mule/${esc(topNet.id)}">${esc(topNet.id)} →</a> · ${myrM(topNet.outboundTotal)} left to outside accounts`;
+      }
+    } catch (e) { if (turn === paintMap.n) box.innerHTML = `<div class="empty muted">Map unavailable: ${esc(e.message)}</div>`; }
+  };
+  document.querySelectorAll('[data-hm]').forEach(b => b.onclick = () => paintMap(b.dataset.hm));
+  paintMap('loan');
   document.querySelector('#allbtn').onclick = e => { const el = document.querySelector('#allapps'), open = el.hidden; el.hidden = !open; e.target.setAttribute('aria-expanded', open); e.target.textContent = open ? 'Fewer apps' : 'All apps'; };
   const bx = document.querySelector('#bannerx'); if (bx) bx.onclick = () => { store.set('tl-start-hide', '1'); document.querySelector('#banner').remove(); };
 }
@@ -368,7 +402,7 @@ function decisionCard(v) {
 }
 
 /* ------------------------------------------------------------------ case workspace */
-const EVT = { decision: e => `${DECIDED[e.decision] ?? e.decision}${e.final ? '' : ' (override proposed)'}`, approval: e => e.decision === 'approved' ? 'Override approved' : 'Override rejected', reopen: () => 'Reopened', resolution_flag: () => 'Match flagged', summary: e => e.snapshot?.kind === 'str_draft' ? 'Report draft generated' : 'Summary drafted', aml_review: e => ({ escalate: 'Alert escalated', dismiss: 'Alert dismissed', file: 'Marked as filed', reopen: 'Reopened' }[e.decision] ?? e.decision), mule_review: e => ({ escalate: 'Escalated for reporting', dismiss: 'Dismissed', file: 'Marked as filed', reopen: 'Reopened' }[e.decision] ?? e.decision) };
+const EVT = { decision: e => `${DECIDED[e.decision] ?? e.decision}${e.final ? '' : ' (override proposed)'}`, approval: e => e.decision === 'approved' ? 'Override approved' : 'Override rejected', reopen: () => 'Reopened', resolution_flag: () => 'Match flagged', summary: e => e.snapshot?.kind === 'str_draft' ? 'Report draft generated' : 'Summary drafted', aml_review: e => ({ escalate: 'Internal report raised', dismiss: 'Alert dismissed', establish: 'Suspicion established', no_grounds: 'No reasonable grounds recorded', file: 'Marked as submitted', reopen: 'Reopened' }[e.decision] ?? e.decision), case_review: e => ({ escalate: 'Internal report raised', dismiss: 'Case dismissed', establish: 'Suspicion established', no_grounds: 'No reasonable grounds recorded', file: 'Marked as submitted', reopen: 'Reopened' }[e.decision] ?? e.decision), case_split: e => `Alert split off: ${(e.snapshot?.alertId ?? '').slice(0, 40)}`, mule_review: e => ({ escalate: 'Internal report raised', dismiss: 'Dismissed', establish: 'Suspicion established', no_grounds: 'No reasonable grounds recorded', file: 'Marked as submitted', reopen: 'Reopened' }[e.decision] ?? e.decision) };
 function activityHTML(events, hashes) {
   return events.length ? `<ol class="activity">${[...events].reverse().map(e => `<li><b>${esc(EVT[e.type](e))}</b> <span class="muted">${esc(e.by.name)} · ${ago(e.at)}${hashes ? ` · #${e.seq} ${esc(e.hash.slice(0, 10))}` : ''}</span>${e.reason ? `<p>${esc(e.reason)}</p>` : ''}</li>`).join('')}</ol>` : '<p class="muted" style="margin:0">No activity yet.</p>';
 }
@@ -466,7 +500,7 @@ async function investigate(id, mode = 'today') {
 function showCompare(c) {
   const f = x => x.found.length ? x.found.map(h => h.id + ' (' + h.hops + ')').join(', ') : 'none', mx = Math.max(c.neo4j.lines, c.sql.lines);
   document.querySelector('#cmp').innerHTML = `<div class="row cols2">
-    <div class="panel"><h3>${c.neo4j.engine === 'neo4j' ? 'Neo4j AuraDB' : 'Graph engine (in-memory, Neo4j not connected)'}</h3><div class="stat">${c.neo4j.ms.toFixed(0)} ms</div><div class="muted">finds ${esc(f(c.neo4j))}</div>
+    <div class="panel"><h3>${c.neo4j.engine === 'neo4j' ? (S.status.mode.short) : 'Graph engine (in-memory, Neo4j not connected)'}</h3><div class="stat">${c.neo4j.ms.toFixed(0)} ms</div><div class="muted">finds ${esc(f(c.neo4j))}</div>
       <details><summary>Cypher</summary><pre>${esc(c.neo4j.query)}</pre></details></div>
     <div class="panel"><h3>SQL (SQLite, same data)</h3><div class="stat">${c.sql.ms.toFixed(1)} ms</div><div class="muted">finds ${esc(f(c.sql))}</div>
       <details><summary>SQL</summary><pre>${esc(c.sql.query)}</pre></details></div></div>
@@ -591,7 +625,7 @@ async function report() {
 async function audit() {
   const j = await api('/audit?limit=200');
   main.innerHTML = `<div class="pagehead"><div><h1>Audit log ${info('Every decision, override, approval and reopening, newest first. Each record includes the hash of the one before it; if anyone edits or removes a record, verification fails from that point.')}</h1><p class="sub">${j.total} records ${chainBadge(j.chain)}</p></div></div>
-    ${j.events.length ? `<div class="tablewrap"><table class="dense"><thead><tr><th scope="col"><span>#</span></th><th scope="col"><span>Time</span></th><th scope="col"><span>Case</span></th><th scope="col"><span>Event</span></th><th scope="col"><span>By</span></th><th scope="col"><span>Reason</span></th><th scope="col"><span>Hash</span></th></tr></thead><tbody>${j.events.map(e => `<tr><td>${e.seq}</td><td>${ago(e.at)}</td><td>${e.caseId.startsWith('MULE:') ? `<a href="#/mule/${esc(e.caseId.slice(5))}">${esc(e.caseId.slice(5))}</a>` : e.caseId.startsWith('AML:') ? `<a href="#/aml/${encodeURIComponent(e.caseId.slice(4))}">${esc(e.caseId.slice(4, 34))}</a>` : e.caseId.startsWith('ENT:') ? `<a href="#/identity">${esc(e.caseId.slice(4, 30))}</a>` : `<a href="#/app/${esc(e.caseId)}">${esc(e.caseId)}</a>`}</td><td>${esc(EVT[e.type](e))}</td><td>${esc(e.by.name)}<br><span class="muted">${roleName(e.by.role)}</span></td><td>${esc(e.reason || '–')}</td><td><code>${esc(e.hash.slice(0, 10))}</code></td></tr>`).join('')}</tbody></table></div>` : '<div class="card"><div class="empty muted">No decisions recorded yet. Open a case and decide.</div></div>'}`;
+    ${j.events.length ? `<div class="tablewrap"><table class="dense"><thead><tr><th scope="col"><span>#</span></th><th scope="col"><span>Time</span></th><th scope="col"><span>Case</span></th><th scope="col"><span>Event</span></th><th scope="col"><span>By</span></th><th scope="col"><span>Reason</span></th><th scope="col"><span>Hash</span></th></tr></thead><tbody>${j.events.map(e => `<tr><td>${e.seq}</td><td>${ago(e.at)}</td><td>${e.caseId.startsWith('MULE:') ? `<a href="#/mule/${esc(e.caseId.slice(5))}">${esc(e.caseId.slice(5))}</a>` : e.caseId.startsWith('CASE:') ? `<a href="#/cases/${encodeURIComponent(e.caseId.slice(5))}">${esc(e.caseId.slice(5, 38))}</a>` : e.caseId.startsWith('AML:') ? `<a href="#/aml/${encodeURIComponent(e.caseId.slice(4))}">${esc(e.caseId.slice(4, 34))}</a>` : e.caseId.startsWith('ENT:') ? `<a href="#/identity">${esc(e.caseId.slice(4, 30))}</a>` : `<a href="#/app/${esc(e.caseId)}">${esc(e.caseId)}</a>`}</td><td>${esc(EVT[e.type](e))}</td><td>${esc(e.by.name)}<br><span class="muted">${roleName(e.by.role)}</span></td><td>${esc(e.reason || '–')}</td><td><code>${esc(e.hash.slice(0, 10))}</code></td></tr>`).join('')}</tbody></table></div>` : '<div class="card"><div class="empty muted">No decisions recorded yet. Open a case and decide.</div></div>'}`;
 }
 
 /* ------------------------------------------------------------------ case file (printable) */
@@ -639,7 +673,7 @@ async function identity() {
 
 /* ------------------------------------------------------------------ mule and AML networks */
 const SIG = { fan_in: 'Many senders', fan_out: 'Many recipients', pass_through: 'Pass-through', fast_dwell: 'Fast turnover', new_account: 'New account', structuring: 'Just under limit', shared_identity: 'Shared device or phone' };
-const MSTATE = { open: ['refer', 'Open'], escalated: ['fraud', 'Escalated'], dismissed: ['decline', 'Dismissed'], filed: ['approve', 'Filed'] };
+const MSTATE = { open: ['refer', 'Open'], escalated: ['fraud', 'Escalated'], dismissed: ['decline', 'Dismissed'], suspicion: ['fraud', 'Suspicion established'], no_grounds: ['decline', 'No grounds'], filed: ['approve', 'Submitted'] };
 const mchip = s => `<span class="chip ${MSTATE[s][0]}">${MSTATE[s][1]}</span>`;
 const sigchips = keys => keys.filter(k => SIG[k]).map(k => `<span class="sig">${SIG[k]}</span>`).join('');
 
@@ -679,6 +713,45 @@ function flowSVG(n) {
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Money flow for ${esc(n.id)}: from ${n.inboundSources} outside sources through ${n.size} accounts to ${n.outboundDestinations} outside destinations" style="width:100%;height:auto;display:block">${lines.join('')}${nodes.join('')}</svg>`;
 }
 
+/* Shared review panel for mule networks and typology alerts, following BNM's internal STR route:
+   analyst raises the internal report, the Compliance Officer establishes suspicion (or records no reasonable grounds) and marks it submitted. */
+const MYT = t => t ? new Date(t).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kuala_Lumpur' }) + ' MYT' : '–';
+const CSTATE = { on_track: ['approve', 'On track'], due_today: ['refer', 'Due today'], overdue: ['fraud', 'Overdue'], on_time: ['approve', 'Done on time'], late: ['fraud', 'Done late'], no_policy: ['refer', 'No policy set'], no_clock: ['decline', 'No clock'] };
+const cchip = s => CSTATE[s] ? `<span class="chip ${CSTATE[s][0]}">${CSTATE[s][1]}</span>` : '';
+function clockHTML(c, st) {
+  if (!c) return '';
+  const cal = c.calendarLoaded ? '' : ' Weekends only; public holidays are not loaded.';
+  let h;
+  if (c.clock === 'review') h = c.dueAt ? `Review deadline ${MYT(c.dueAt)} ${c.doneAt ? '· closed ' + MYT(c.doneAt) : ''} ${cchip(c.state)}<br><span class="muted">${c.reviewDays} working days from the internal report${c.reviewSource === 'demo default' ? ' (demo default, not BNM guidance)' : ''}.${cal}</span>` : `No review deadline policy is set ${cchip('no_policy')}<br><span class="muted">BNM expects the bank to set one (para 22.2.2).</span>`;
+  else if (c.state === 'no_clock') h = `Submitted before report clocks existed. No deadline was recorded ${cchip('no_clock')}`;
+  else h = `Submit by ${MYT(c.dueAt)} ${c.doneAt ? '· submitted ' + MYT(c.doneAt) : ''} ${cchip(c.state)}<br><span class="muted">End of the next working day after suspicion was established.${cal}</span>`;
+  return `<p class="clockline">${h}</p>`;
+}
+function reviewPanel(el, st, c, me, noun, post, paint) {
+  const co = me?.role === 'compliance_officer', canReopen = me && (me.role === 'approver' || co || st.by?.id === me.id);
+  const run = (text, ok, act, req = true) => ask({ text, required: req, ok, run: reason => post(act, { reason }) }, r => { toast('Saved to the audit log'); paint(r); });
+  const who = u => esc(u?.name ?? '');
+  const btn = (a, label, ghost) => `<button type="button" data-a="${a}"${ghost ? ' class="ghost"' : ''}>${label}</button>`;
+  let head, acts = '';
+  if (st.status === 'open') { head = '<span class="muted">No decision yet.</span>'; acts = btn('escalate', 'Raise internal report') + btn('dismiss', 'Dismiss', 1); }
+  else if (st.status === 'dismissed') { head = `Dismissed by <b>${who(st.by)}</b>: ${esc(st.reason)}`; }
+  else if (st.status === 'escalated') { head = `Internal report raised by <b>${who(st.by)}</b>: ${esc(st.reason)}`; acts = co ? btn('establish', 'Establish suspicion') + btn('no_grounds', 'No reasonable grounds', 1) : '<span class="muted">Waiting for the Compliance Officer to evaluate it.</span>'; }
+  else if (st.status === 'suspicion') { head = `Suspicion established by <b>${who(st.suspicionBy)}</b>`; acts = co ? btn('file', 'Mark as submitted') : '<span class="muted">Waiting for the Compliance Officer to submit it.</span>'; }
+  else if (st.status === 'no_grounds') { head = `No reasonable grounds, recorded by <b>${who(st.closedBy)}</b>: ${esc(st.closeReason)}<br><span class="muted">Kept on file as BNM requires (para 22.2.3, 22.4.1).</span>`; }
+  else { head = `Submitted by <b>${who(st.filedBy)}</b>${st.reference ? ` · reference ${esc(st.reference)}` : ''}`; }
+  if (['dismissed', 'escalated', 'no_grounds'].includes(st.status) && canReopen) acts += btn('reopen', 'Reopen', 1);
+  el.innerHTML = `<p style="margin-top:0">${head}</p>${clockHTML(c, st)}${acts ? `<div class="actions">${acts}</div>` : ''}`;
+  el.querySelectorAll('[data-a]').forEach(b => b.onclick = () => {
+    const a = b.dataset.a;
+    if (a === 'escalate') run(`Say why this ${noun} should be reported. It goes to the Compliance Officer and starts the review clock.`, 'Raise internal report', a);
+    else if (a === 'dismiss') run(`Say why this ${noun} is not suspicious (for example, a verified business pattern). This goes in the audit log.`, 'Dismiss', a);
+    else if (a === 'establish') run('Establishing suspicion starts the submission clock: the report is due by the end of the next working day. Add a note if you wish.', 'Establish suspicion', a, false);
+    else if (a === 'no_grounds') run('Document why there are no reasonable grounds. It is kept on file even though nothing is submitted.', 'Record no grounds', a);
+    else if (a === 'file') run('Mark the report as submitted to BNM. Optional: the reference the reporting system gave you. TraceLane does not submit anything itself.', 'Mark as submitted', a, false);
+    else run('Say why this should be reopened.', 'Reopen', a);
+  });
+}
+
 async function muleCase(id) {
   const c = await api('/mule/' + id), n = c.net, s = c.state, me = meUser();
   crumb(`<a href="#/mule">Mule networks</a> / <b>${esc(id)}</b>`);
@@ -691,25 +764,14 @@ async function muleCase(id) {
       <section class="card"><header><h2>Money flow ${info('Lines are wider when more money moved. Red outlines are accounts that alerted. Hover a line for the amount.')}</h2></header><div class="body">${flowSVG(n)}</div></section>
       <section class="card"><header><h2>Accounts</h2></header><div class="tablewrap flat"><table class="dense"><thead><tr><th scope="col"><span>Account</span></th><th class="r" scope="col"><span>Score</span></th><th scope="col"><span>Why</span></th></tr></thead><tbody>${n.accounts.map(a => `<tr><td><b>${esc(a.id)}</b><br><span class="muted">${esc(a.holder)} · ${a.kind === 'business' ? 'business' : 'retail'} · ${a.ageDays} days old</span></td><td class="r"><b>${a.score}</b></td><td><ul class="why">${a.signals.map(x => `<li>${esc(x.text)} <span class="muted">(${x.points > 0 ? '+' : '−'}${Math.abs(x.points)})</span></li>`).join('')}</ul></td></tr>`).join('')}</tbody></table></div></section></div>
     <div class="right"><div id="ask"></div>
-      <section class="card"><header><h2>Review ${info('An analyst escalates or dismisses with a reason. A different approver then marks an escalated network as filed. Everything is written to the audit log.')}</h2></header><div class="body" id="mdecide"></div></section>
+      <section class="card"><header><h2>Review ${info('An analyst raises an internal report or dismisses with a reason. The Compliance Officer then establishes suspicion or records that there are no reasonable grounds, and marks the report submitted. Deadlines run in working days. Everything is written to the audit log.')}</h2></header><div class="body" id="mdecide"></div></section>
       <section class="card"><header><h2>Suspicious transaction report draft ${info('Drafted only from the facts on this page. Every figure and account number in it is checked against those facts. It is a draft for the compliance officer, never filed automatically.')}</h2></header><div class="body"><button type="button" id="genstr">Draft report</button><div id="strbody"></div></div></section>
       <section class="card"><header><h2>Activity</h2></header><div class="body" id="mact"></div></section></div></div>`;
   const post = (act, body) => api(`/mule/${id}/review`, { method: 'POST', body: JSON.stringify({ action: act, ...body }) });
   const paint = cs => {
-    const st = cs.state, el = document.querySelector('#mdecide');
-    document.querySelector('#mstate').innerHTML = mchip(st.status);
+    document.querySelector('#mstate').innerHTML = mchip(cs.state.status);
     document.querySelector('#mact').innerHTML = activityHTML(cs.events, true);
-    const canFile = me && me.role === 'approver' && st.by && st.by.id !== me.id, canReopen = me && (me.role === 'approver' || st.by?.id === me.id);
-    const run = (text, ok, act, req = true) => ask({ text, required: req, ok, run: reason => post(act, { reason }) }, r => { toast('Saved to the audit log'); paint(r); });
-    el.innerHTML = st.status === 'open' ? `<p class="muted" style="margin-top:0">No decision yet.</p><div class="actions"><button type="button" data-a="escalate">Escalate for reporting</button><button type="button" class="ghost" data-a="dismiss">Dismiss</button></div>`
-      : `<p style="margin-top:0">${st.status === 'escalated' ? 'Escalated' : st.status === 'dismissed' ? 'Dismissed' : 'Filed'} by <b>${esc((st.filedBy ?? st.by).name)}</b>${st.reason ? `: ${esc(st.reason)}` : ''}</p><div class="actions">${st.status === 'escalated' ? (canFile ? '<button type="button" data-a="file">Mark as filed</button>' : `<span class="muted">Waiting for a different approver to mark it as filed.</span>`) : ''}${st.status !== 'filed' && canReopen ? '<button type="button" class="ghost" data-a="reopen">Reopen</button>' : ''}</div>`;
-    el.querySelectorAll('[data-a]').forEach(b => b.onclick = () => {
-      const a = b.dataset.a;
-      if (a === 'escalate') run('Say why this network should be reported. This goes in the audit log.', 'Escalate', a);
-      else if (a === 'dismiss') run('Say why this network is not suspicious (for example, a verified business pattern). This goes in the audit log.', 'Dismiss', a);
-      else if (a === 'reopen') run('Say why this should be reopened.', 'Reopen', a);
-      else post('file', {}).then(r => { toast('Saved to the audit log'); paint(r); }).catch(x => toast(x.message));
-    });
+    reviewPanel(document.querySelector('#mdecide'), cs.state, cs.clock, me, 'network', post, paint);
   };
   paint(c);
   document.querySelector('#genstr').onclick = async e => {
@@ -729,21 +791,72 @@ async function muleCase(id) {
 const SEV = { high: ['fraud', 'High'], medium: ['refer', 'Medium'], low: ['decline', 'Low'] };
 const sevChip = a => `<span class="chip ${SEV[a.severity][0]}">${SEV[a.severity][1]} · ${a.score}</span>`;
 const amlMetric = a => a.total != null ? myr(a.total) : a.typology === 'sanctions' ? (a.hops === 0 ? 'Direct name match' : 'Shared phone or device') : a.typology === 'hidden_ownership' ? `${Math.round(a.effective * 100)}% owned` : `${a.count} customers`;
+const FIT = { close: 'Matches', partial: 'Partly matches' };
+const bnmHTML = (b, doc) => !b ? '' : `${b.flags.length ? `<ul class="why">${b.flags.map(f => `<li><b>${esc(f.id.replace('A4a-', 'Appendix 4a, item '))}</b> <span class="muted">(${FIT[f.fit]})</span><br>${esc(f.text)}</li>`).join('')}</ul>` : '<p class="muted" style="margin:0 0 6px">No matching example in Appendix 4a.</p>'}${b.note ? `<p class="muted" style="margin:6px 0 0">${esc(b.note)}</p>` : ''}`;
 const aq = days => days ? `?days=${days}` : '';
+/* ------------------------------------------------------------------ AI-assisted drafts, review order and graph questions
+   Server side: ai/provider.mjs (OpenAI or Bedrock, off by default) and aml/ai.mjs. Every result says which writer produced it. */
+const aiLine = out => `<p class="muted" style="margin:10px 0 0;font-size:12.5px">Written by: ${esc(out.provider)}${out.ai ? ' · ' + esc(out.ai.provider) + ' ' + esc(out.ai.model) : ''} · ${out.grounding.ok ? 'every figure and identifier traced to the evidence' : 'not fully grounded: ' + esc(out.grounding.unsupported.join(', '))}. Read it before using it.</p>`;
+const draftsCard = () => `<section class="card"><header><h2>Drafts ${info('A case note or a suspicious transaction report draft, written only from the facts on this page. A fixed template writes it unless an AI service is connected. AI text is used only if every figure and identifier in it is in the evidence. Nothing is filed: the Compliance Officer decides.')}</h2></header><div class="body"><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="ghost sm" data-draft="note">Case note</button><button type="button" data-draft="str">Draft report</button></div><div id="draftbody"></div></div></section>`;
+function wireDrafts(path) {
+  main.querySelectorAll('[data-draft]').forEach(b => b.onclick = async () => {
+    const label = b.textContent; b.disabled = true; b.textContent = 'Drafting…';
+    try {
+      const out = await api(path, { method: 'POST', body: JSON.stringify({ kind: b.dataset.draft }) });
+      document.querySelector('#draftbody').innerHTML = aiLine(out) + `<pre class="draft">${esc(out.text)}</pre><button type="button" class="ghost sm" id="cpdraft">Copy</button>`;
+      document.querySelector('#cpdraft').onclick = () => navigator.clipboard?.writeText(out.text).then(() => toast('Copied'));
+    } catch (x) { toast(x.message); }
+    b.disabled = false; b.textContent = label;
+  });
+}
+const triageCard = () => `<section class="card" style="margin-bottom:14px"><header><h2>Suggested review order ${info('Open cases and alerts ordered by report clock, then score. A fixed rule orders them unless an AI service is connected, and then it may reorder and explain. It is a suggestion: nothing is closed, dismissed or escalated.')}</h2></header><div class="body"><button type="button" class="ghost sm" id="gotriage">Suggest an order</button><div id="triagebody"></div></div></section>`;
+function wireTriage() {
+  const b = document.querySelector('#gotriage'); if (!b) return;
+  b.onclick = async () => {
+    b.disabled = true; b.textContent = 'Working…';
+    try {
+      const out = await api('/aml/triage', { method: 'POST', body: '{}' });
+      document.querySelector('#triagebody').innerHTML = aiLine(out) + (out.items.length ? `<ol class="why" style="margin-top:10px">${out.items.map(i => `<li><a href="#/${i.kind === 'case' ? 'cases' : 'aml'}/${encodeURIComponent(i.id)}">${esc(i.id)}</a> <span class="muted">· ${i.kind} · score ${i.score}</span><br>${esc(i.reason)}</li>`).join('')}</ol>` : '<p class="muted">Nothing is open.</p>') + `<p class="muted" style="font-size:12.5px;margin:6px 0 0">${esc(out.note)}</p>`;
+    } catch (x) { toast(x.message); }
+    b.disabled = false; b.textContent = 'Suggest an order';
+  };
+}
+function askCard() {
+  const st = S.status, why = !st.ai ? 'No AI service is connected (set TRACELANE_AI to openai or bedrock).' : st.mode?.aml !== 'neo4j' ? 'Needs the AML pages on Neo4j (TRACELANE_GRAPH=neo4j). The in-memory engine has no query language.' : '';
+  return `<section class="card" style="margin-bottom:14px"><header><h2>Ask the graph ${info('Type a question. An AI service writes one read-only Cypher query, which is checked, shown to you and run against Neo4j with a time limit. The query is logged. Check that it answers what you meant.')}</h2></header><div class="body">
+    ${why ? `<p class="muted" style="margin:0">${esc(why)}</p>` : `<div style="display:flex;gap:8px;flex-wrap:wrap"><input type="text" id="askq" maxlength="500" style="flex:1;min-width:200px" placeholder="e.g. Which customers own more than three accounts?" aria-label="Question for the graph"><button type="button" id="askgo">Ask</button></div><div id="askout"></div>`}</div></section>`;
+}
+function wireAsk() {
+  const go = document.querySelector('#askgo'); if (!go) return;
+  const run = async () => {
+    const q = document.querySelector('#askq').value, box = document.querySelector('#askout'); go.disabled = true; go.textContent = 'Asking…';
+    try {
+      const out = await api('/aml/ask', { method: 'POST', body: JSON.stringify({ question: q }) });
+      const cell = v => v == null ? '–' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+      box.innerHTML = `<p class="muted" style="margin:10px 0 4px;font-size:12.5px">Query written by ${esc(out.ai.provider)} ${esc(out.ai.model)}${out.ran ? '' : ' and <b>not run</b>: ' + esc(out.reason)}</p><pre class="draft">${esc(out.cypher)}</pre>`
+        + (out.ran ? (out.rows.length ? `<div class="tablewrap flat"><table class="dense"><thead><tr>${out.columns.map(c => `<th scope="col"><span>${esc(c)}</span></th>`).join('')}</tr></thead><tbody>${out.rows.map(r => `<tr>${out.columns.map(c => `<td>${esc(cell(r[c]))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${out.truncated ? '<p class="muted">Showing the first 100 rows.</p>' : ''}` : '<p class="muted">The query ran and returned no rows.</p>') + `<p class="muted" style="font-size:12.5px">${esc(out.note)}</p>` : '');
+    } catch (x) { toast(x.message); }
+    go.disabled = false; go.textContent = 'Ask';
+  };
+  go.onclick = run; document.querySelector('#askq').onkeydown = e => { if (e.key === 'Enter') run(); };
+}
+
 async function amlAlerts() {
   const q = new URLSearchParams(location.hash.split('?')[1] ?? ''), days = +q.get('days') || 0, typ = q.get('type') || '';
   const j = await api('/aml?days=' + days), sc = j.score, T = Object.fromEntries(j.types.map(t => [t.id, t]));
   const rows = j.alerts.filter(a => !typ || a.typology === typ), open = j.alerts.filter(a => a.status === 'open').length;
-  main.innerHTML = `<div class="pagehead"><div><h1>Typology alerts ${info('Seven money-laundering and risk patterns found in a synthetic bank: structuring, circular flow, layering chains, mule accounts, sanctions exposure, hidden ownership and shared phones or devices. Each alert shows the evidence behind it. A person reviews every one.')}</h1><p class="sub">Synthetic bank · ${j.stats.customers.toLocaleString()} customers · ${j.stats.transfers.toLocaleString()} transfers · judged as of ${day(j.asOf)} · ${chainBadge(j.chain)}</p></div>
+  main.innerHTML = `<div class="pagehead"><div><h1>Typology alerts ${info('Seven money-laundering and risk patterns found in a synthetic bank: structuring, circular flow, layering chains, mule accounts, sanctions exposure, hidden ownership and shared phones or devices. Each alert shows the evidence behind it. A person reviews every one.')}</h1><p class="sub">Synthetic bank · source: ${j.source.short} · ${j.stats.customers.toLocaleString()} customers · ${j.stats.transfers.toLocaleString()} transfers · judged as of ${day(j.asOf)} · ${chainBadge(j.chain)}</p></div>
       <label class="muted" style="display:flex;align-items:center;gap:8px;font-size:13px">Judge as of <select id="amldays" aria-label="Judge as of">${j.replayDays.map(d => `<option value="${d}"${d === days ? ' selected' : ''}>${d ? d + ' days ago' : 'Today'}</option>`).join('')}</select> ${info('Replays the rules using only what was known on that date. Activity and watchlist entries from later are not counted.')}</label></div>
     <div class="kpis4"><div class="kpi"><div class="l">Alerts ${info('Open means no decision yet.')}</div><div class="v ${open ? 'bad' : ''}">${j.alerts.length}</div><div class="s">${open} open</div></div>
       <div class="kpi"><div class="l">Planted patterns found ${info('The demo bank was written by us with patterns planted in it, so we can check the rules find them. When judging as of an earlier date, later patterns are not expected yet.')}</div><div class="v">${sc.found} / ${sc.planted}</div><div class="s">${days ? 'later activity not yet visible' : 'misses are listed below if any'}</div></div>
       <div class="kpi"><div class="l">Look-alikes wrongly flagged ${info('Ordinary-looking cases built to resemble each pattern, such as a busy shop or a family sharing a phone. They should not alert.')}</div><div class="v ${sc.decoysFlagged.length ? 'bad' : ''}">${sc.decoysFlagged.length}</div><div class="s">of ${sc.decoys} decoys</div></div>
       <div class="kpi"><div class="l">Alerts on ordinary customers</div><div class="v ${sc.unexplained.length ? 'bad' : ''}">${sc.unexplained.length}</div><div class="s">not in the planted set</div></div></div>
     ${sc.missed.length && !days ? `<section class="card" style="margin-bottom:14px"><div class="body"><b>Planted but not found:</b> ${sc.missed.map(m => esc(T[m.typology].label + (m.note ? ' (' + m.note + ')' : ''))).join('; ')}</div></section>` : ''}
+    ${askCard()}
     <div class="toolbar chips2" role="group" aria-label="Filter by pattern"><a class="pill${typ ? '' : ' on'}" href="#/aml${aq(days)}">All</a>${j.types.map(t => `<a class="pill${typ === t.id ? ' on' : ''}" href="#/aml?type=${t.id}${days ? '&days=' + days : ''}">${esc(t.label)}</a>`).join('')}</div>
     ${rows.length ? `<div class="tablewrap"><table class="dense"><thead><tr><th scope="col"><span>Score</span></th><th scope="col"><span>Pattern</span></th><th scope="col"><span>What was found</span></th><th scope="col"><span>Size</span></th><th scope="col"><span>Status</span></th></tr></thead><tbody>${rows.map(a => `<tr class="click" data-go="${encodeURIComponent(a.id)}"><td>${sevChip(a)}</td><td><a href="#/aml/${encodeURIComponent(a.id)}${aq(days)}"><b>${esc(T[a.typology].label)}</b></a><br><span class="muted">${esc(a.owners.join(', ') || a.key)}</span></td><td>${esc(a.summary)}</td><td>${esc(amlMetric(a))}</td><td>${mchip(a.status)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="panel empty muted">No alerts for this filter and date.</div>'}
-    <p class="tbl-note">Synthetic data. The reporting limit and other thresholds are demo settings, not a bank’s policy. Screening matches names on a synthetic list only.</p>`;
+    <p class="tbl-note">Synthetic data. The structuring rule uses BNM’s RM25,000 daily cash threshold; other thresholds are starting values, not a bank’s policy. Screening matches names on a synthetic list only.</p>`;
+  wireAsk();
   main.querySelectorAll('[data-go]').forEach(r => r.onclick = e => { if (!e.target.closest('a')) location.hash = '#/aml/' + r.dataset.go + aq(days); });
   document.querySelector('#amldays').onchange = e => { const d = +e.target.value; location.hash = '#/aml' + (typ || d ? '?' : '') + [typ ? 'type=' + typ : '', d ? 'days=' + d : ''].filter(Boolean).join('&'); };
 }
@@ -782,32 +895,99 @@ async function amlCase(id) {
   main.innerHTML = `<div class="pagehead"><div><h1>${esc(typeLabel)} <span id="mstate">${mchip(d.state.status)}</span></h1><p class="sub">${esc(a.id)} · judged as of ${day(a.asOf)} · ${chainBadge(d.chain)}</p></div></div>
     <div class="dash"><div class="left">
       <section class="card"><header><h2>What was found ${info('A plain statement of the rule that fired. Every point in the score comes from this evidence.')}</h2><span class="grow"></span>${sevChip(a)}</header><div class="body"><p style="margin:0 0 8px">${esc(a.summary)}</p>${a.highRisk ? '<p class="muted" style="margin:0">A high-risk or politically exposed owner is involved (+10 points).</p>' : ''}</div></section>
+      <section class="card"><header><h2>BNM policy mapping ${info('Which examples in Bank Negara’s AML/CFT policy document this rule relates to. A mapping for a reviewer to check, not a claim of compliance: each bank sets its own red flags.')}</h2></header><div class="body">${bnmHTML(d.bnm)}<p class="muted" style="margin:8px 0 0;font-size:12.5px">${esc(d.bnmDoc.name)} · ${esc(d.bnmDoc.ref)} · issued ${esc(d.bnmDoc.issued)}</p></div></section>
       <section class="card"><header><h2>${money ? 'Money trail' : 'Connections'} ${info(money ? 'Accounts in a circle, transfers as arrows with amounts. Red outlines are high-risk owners, amber politically exposed, dashed is cash.' : 'Persons are circles, companies squares. Dashed red is a watchlist entry, dashed grey a phone, device or address.')}</h2></header><div class="body">${amlGraphSVG(money ? d.nodes : d.network.nodes, money ? d.edges : d.network.edges, money ? 'money' : 'net')}</div></section>
       <section class="card"><header><h2>${money ? d.edges.length + ' transfers' : d.network.nodes.length + ' parties'}</h2></header><div class="tablewrap flat"><table class="dense">${money
         ? `<thead><tr><th scope="col"><span>When</span></th><th scope="col"><span>From</span></th><th scope="col"><span>To</span></th><th class="r" scope="col"><span>Amount</span></th></tr></thead><tbody>${d.edges.map(e => `<tr><td>${ago(e.at)}</td><td>${esc(label(d.nodes, e.source))}</td><td>${esc(label(d.nodes, e.target))}</td><td class="r">${myr(e.amount)}</td></tr>`).join('')}</tbody>`
         : `<thead><tr><th scope="col"><span>Name</span></th><th scope="col"><span>Type</span></th><th scope="col"><span>Detail</span></th></tr></thead><tbody>${d.network.nodes.map(n => `<tr><td>${esc(n.name)}</td><td>${({ person: 'Customer', company: 'Company', listed: 'Watchlist', identifier: 'Identifier' })[n.type]}</td><td>${esc(n.sub || '')}</td></tr>`).join('')}</tbody>`}</table></div></section></div>
-    <div class="right">
-      <section class="card"><header><h2>Review ${info('An analyst escalates or dismisses with a reason. A different approver then marks an escalated alert as filed. Everything is written to the audit log.')}</h2></header><div class="body" id="mdecide"></div></section>
+    <div class="right"><div id="ask"></div>
+      <section class="card"><header><h2>Review ${info('An analyst raises an internal report or dismisses with a reason. The Compliance Officer then establishes suspicion or records that there are no reasonable grounds, and marks the report submitted. Deadlines run in working days. Everything is written to the audit log.')}</h2></header><div class="body" id="mdecide"></div></section>
+      ${draftsCard()}
       <section class="card"><header><h2>Activity</h2></header><div class="body" id="mact"></div></section>
       <section class="card"><header><h2>How it was found ${info('The rule behind this alert, as the Neo4j query written for it in the earlier build. It is shown for reference; this app runs the same rule in memory.')}</h2></header><div class="body"><details><summary>Show the Cypher</summary><pre>${esc(d.cypher)}</pre><pre>${esc(JSON.stringify(d.params, null, 1))}</pre></details></div></section></div></div>`;
   const post = (act, body) => api(`/aml/${enc}/review${aq(days)}`, { method: 'POST', body: JSON.stringify({ action: act, ...body }) });
   const paint = cs => {
-    const st = cs.state, el = document.querySelector('#mdecide');
-    document.querySelector('#mstate').innerHTML = mchip(st.status);
+    document.querySelector('#mstate').innerHTML = mchip(cs.state.status);
     document.querySelector('#mact').innerHTML = activityHTML(cs.events, true);
-    const canFile = me && me.role === 'approver' && st.by && st.by.id !== me.id, canReopen = me && (me.role === 'approver' || st.by?.id === me.id);
-    const run = (text, ok, act) => ask({ text, required: true, ok, run: reason => post(act, { reason }) }, r => { toast('Saved to the audit log'); paint(r); });
-    el.innerHTML = st.status === 'open' ? '<p class="muted" style="margin-top:0">No decision yet.</p><div class="actions"><button type="button" data-a="escalate">Escalate for reporting</button><button type="button" class="ghost" data-a="dismiss">Dismiss</button></div>'
-      : `<p style="margin-top:0">${st.status === 'escalated' ? 'Escalated' : st.status === 'dismissed' ? 'Dismissed' : 'Filed'} by <b>${esc((st.filedBy ?? st.by).name)}</b>${st.reason ? `: ${esc(st.reason)}` : ''}</p><div class="actions">${st.status === 'escalated' ? (canFile ? '<button type="button" data-a="file">Mark as filed</button>' : '<span class="muted">Waiting for a different approver to mark it as filed.</span>') : ''}${st.status !== 'filed' && canReopen ? '<button type="button" class="ghost" data-a="reopen">Reopen</button>' : ''}</div>`;
-    el.querySelectorAll('[data-a]').forEach(b => b.onclick = () => {
-      const x = b.dataset.a;
-      if (x === 'escalate') run('Say why this should be reported. This goes in the audit log.', 'Escalate', x);
-      else if (x === 'dismiss') run('Say why this is not suspicious (for example, a verified business pattern). This goes in the audit log.', 'Dismiss', x);
-      else if (x === 'reopen') run('Say why this should be reopened.', 'Reopen', x);
-      else post('file', {}).then(r => { toast('Saved to the audit log'); paint(r); }).catch(e => toast(e.message));
-    });
+    if (d.inCase && cs.state.status === 'open') document.querySelector('#mdecide').innerHTML = `<p style="margin:0">This alert is part of a case of ${d.inCase.size} alerts. It is reviewed there, once, for all of them.</p><div class="actions"><a class="btn" href="#/cases/${encodeURIComponent(d.inCase.id)}">Open the case</a></div>`;
+    else reviewPanel(document.querySelector('#mdecide'), cs.state, cs.clock, me, 'alert', post, paint);
   };
   paint(d);
+  wireDrafts(`/aml/${enc}/narrative${aq(days)}`);
+}
+
+/* ------------------------------------------------------------------ cases: alerts grouped by what they share */
+async function amlCases() {
+  const j = await api('/aml/cases'), grouped = j.cases.reduce((n, c) => n + c.alerts.length, 0), open = j.cases.filter(c => c.status === 'open').length;
+  main.innerHTML = `<div class="pagehead"><div><h1>Cases ${info('Alerts about the same customer, account, phone or device are grouped into one case, so they are reviewed and reported once. A case is only grouped on strong links. A shared counterparty is shown as context, and an entity that touches too many alerts is ignored.')}</h1><p class="sub">Source: ${j.source.short} · ${j.alerts} alerts → ${j.cases.length} case${j.cases.length === 1 ? '' : 's'} and ${j.standalone.length} standing alone · judged as of ${day(j.asOf)} · ${chainBadge(j.chain)}</p></div></div>
+    <div class="kpis4"><div class="kpi"><div class="l">Alerts</div><div class="v">${j.alerts}</div><div class="s">before grouping</div></div>
+      <div class="kpi"><div class="l">Cases ${info('Two or more alerts joined by a strong link.')}</div><div class="v">${j.cases.length}</div><div class="s">${open} with no decision</div></div>
+      <div class="kpi"><div class="l">Alerts in a case</div><div class="v">${grouped}</div><div class="s">review once per case</div></div>
+      <div class="kpi"><div class="l">Standing alone ${info('Alerts with no strong link to another alert. They are reviewed on their own, as before.')}</div><div class="v">${j.standalone.length}</div><div class="s"><a href="#/aml">Open typology alerts →</a></div></div></div>
+    ${triageCard()}
+    ${j.cases.length ? `<div class="tablewrap"><table class="dense"><thead><tr><th scope="col"><span>Score</span></th><th scope="col"><span>Case</span></th><th scope="col"><span>Patterns</span></th><th scope="col"><span>Why grouped</span></th><th scope="col"><span>Status</span></th></tr></thead><tbody>${j.cases.map(c => `<tr class="click" data-go="${encodeURIComponent(c.id)}"><td>${sevChip(c)}</td><td><a href="#/cases/${encodeURIComponent(c.id)}"><b>${c.alerts.length} alerts</b></a><br><span class="muted">${esc(c.customers.slice(0, 3).join(', '))}${c.customers.length > 3 ? ` +${c.customers.length - 3}` : ''}</span></td><td>${c.typologies.map(t => esc(AML_LABEL[t])).join(', ')}</td><td>${esc(c.why.slice(0, 2).map(w => w.text).join('; '))}${c.why.length > 2 ? ` +${c.why.length - 2} more` : ''}</td><td>${mchip(c.status)}${c.newSince.length ? ` <span class="chip refer">${c.newSince.length} new</span>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="panel empty muted">No alerts are linked yet.</div>'}
+    ${j.hubs.length ? `<p class="tbl-note">Not grouped on, because they touch too many alerts: ${j.hubs.map(h => esc(h.text) + ' (' + h.alerts + ')').join(', ')}.</p>` : ''}
+    <p class="tbl-note">Synthetic data. Grouping limits are starting values, not tuned on real alerts. No claim is made about analyst time saved.</p>`;
+  wireTriage();
+  main.querySelectorAll('[data-go]').forEach(r => r.onclick = e => { if (!e.target.closest('a')) location.hash = '#/cases/' + r.dataset.go; });
+}
+const AML_LABEL = { structuring: 'Structuring', cycle: 'Circular flow', layering: 'Layering chain', mule: 'Mule account', sanctions: 'Sanctions exposure', hidden_ownership: 'Hidden ownership', id_ring: 'Shared identifier ring' };
+
+// alerts on the left, the things they share on the right; a line means "this alert involves this"
+function caseGraphSVG(c) {
+  const rows = Math.max(c.members.length, c.why.length), H = Math.max(160, rows * 52 + 30), W = 640, x1 = 150, x2 = 490;
+  const ay = i => 30 + (H - 60) * (c.members.length === 1 ? .5 : i / (c.members.length - 1)), ey = i => 30 + (H - 60) * (c.why.length === 1 ? .5 : i / (c.why.length - 1));
+  const at = new Map(c.members.map((m, i) => [m.id, ay(i)]));
+  const lines = c.why.map((w, j) => w.alerts.map(a => at.has(a) ? `<path d="M${x1 + 62} ${at.get(a)} C${(x1 + x2) / 2} ${at.get(a)} ${(x1 + x2) / 2} ${ey(j)} ${x2 - 70} ${ey(j)}" fill="none" stroke="var(--accent)" stroke-opacity=".6" stroke-width="1.6"/>` : '').join('')).join('');
+  const left = c.members.map((m, i) => `<g transform="translate(${x1 - 62} ${ay(i) - 17})"><rect width="124" height="34" rx="8" fill="var(--surface)" stroke="${m.severity === 'high' ? 'var(--fraud)' : 'var(--line)'}" stroke-width="${m.severity === 'high' ? 1.6 : 1}"/>${svgText(62, 14, m.typologyLabel, 'font-weight="600" fill="var(--ink)"')}${svgText(62, 27, String(m.score) + ' · ' + (m.owners[0] ?? '').slice(0, 16), 'fill="var(--muted)" font-size="10"')}</g>`).join('');
+  const right = c.why.map((w, j) => `<g transform="translate(${x2 - 70} ${ey(j) - 16})"><rect width="160" height="32" rx="16" fill="var(--surface)" stroke="var(--muted)" stroke-dasharray="${w.kind === 'customer' || w.kind === 'account' ? '' : '3 2'}"/>${svgText(80, 13, w.kind, 'fill="var(--muted)" font-size="10"')}${svgText(80, 26, w.text.length > 24 ? w.text.slice(0, 23) + '…' : w.text, 'font-weight="600" fill="var(--ink)"')}</g>`).join('');
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${c.members.length} alerts joined by ${c.why.length} shared customers, accounts or devices" style="width:100%;height:auto;display:block;background:var(--surface2);border-radius:10px">${lines}${left}${right}</svg>`;
+}
+async function caseView(id) {
+  const d = await api('/aml/cases/' + encodeURIComponent(id)), c = d.case, me = meUser(), enc = encodeURIComponent(c.id);
+  crumb(`<a href="#/cases">Cases</a> / <b>${c.members.length} alerts</b>`);
+  main.innerHTML = `<div class="pagehead"><div><h1>Case of ${c.members.length} alerts <span id="mstate">${mchip(d.state.status)}</span></h1><p class="sub">${esc(c.customers.slice(0, 4).join(', '))} · ${c.typologies.map(t => AML_LABEL[t]).join(', ')} · ${chainBadge(d.chain)}</p></div></div>
+    ${c.newSince.length ? `<section class="card" style="margin-bottom:14px"><div class="body"><b>${c.newSince.length} alert${c.newSince.length === 1 ? ' was' : 's were'} added after this case was first reviewed.</b> They are marked below. The recorded decision covers only the alerts that were in the case when it was made.</div></section>` : ''}
+    ${c.alsoReviewed.length ? `<section class="card" style="margin-bottom:14px"><div class="body"><b>This case now includes alerts from other reviewed cases</b> (${c.alsoReviewed.map(esc).join(', ')}). The earliest one’s decision is shown. Check the others before relying on it.</div></section>` : ''}
+    <div class="dash"><div class="left">
+      <section class="card"><header><h2>Why these are one case ${info('Each line joins an alert to a customer, account, phone or device it involves. Only links shared by two or more alerts group them. Solid outlines are customers and accounts; dashed are phones and devices.')}</h2><span class="grow"></span>${sevChip(c)}</header><div class="body">${caseGraphSVG(c)}
+        <ul class="why" style="margin-top:12px">${c.why.map(w => `<li><b>${esc(w.text)}</b> <span class="muted">(${esc(w.kind)}) joins ${w.alerts.length} alerts</span></li>`).join('')}</ul>
+        ${c.weak.length ? `<p class="muted" style="margin:8px 0 0">Also in common, but not used to group: ${c.weak.map(w => esc(w.text)).join(', ')} (counterparty accounts).</p>` : ''}
+        <p class="muted" style="margin:8px 0 0;font-size:12.5px">Case score is the highest alert score plus ${d.params.typologyBonus} for each extra pattern, capped at 100. A starting value, not a tuned one.</p></div></section>
+      <section class="card"><header><h2>${c.members.length} alerts in this case</h2></header><div class="tablewrap flat"><table class="dense"><thead><tr><th scope="col"><span>Pattern</span></th><th scope="col"><span>What was found</span></th><th scope="col"><span>Own status</span></th><th scope="col"><span></span></th></tr></thead><tbody>${c.members.map(m => `<tr><td>${sevChip(m)}<br><a href="#/aml/${encodeURIComponent(m.id)}"><b>${esc(m.typologyLabel)}</b></a>${c.newSince.includes(m.id) ? ' <span class="chip refer">new</span>' : ''}<br><span class="muted">${esc(m.owners.join(', ') || m.key)}</span></td><td>${esc(m.summary)}</td><td>${mchip(m.ownStatus)}</td><td>${me && c.members.length > 2 ? `<button type="button" class="ghost sm" data-split="${esc(m.id)}">Not related</button>` : ''}</td></tr>`).join('')}</tbody></table></div></section></div>
+    <div class="right"><div id="ask"></div>
+      <section class="card"><header><h2>Review ${info('One review for the whole case. An analyst raises an internal report or dismisses it with a reason. The Compliance Officer then establishes suspicion or records no reasonable grounds, and marks the report submitted. Everything is written to the audit log.')}</h2></header><div class="body" id="mdecide"></div></section>
+      ${draftsCard()}
+      <section class="card"><header><h2>Activity</h2></header><div class="body" id="mact"></div></section></div></div>`;
+  const post = (act, body) => api(`/aml/cases/${enc}/review`, { method: 'POST', body: JSON.stringify({ action: act, ...body }) });
+  const paint = cs => {
+    document.querySelector('#mstate').innerHTML = mchip(cs.state.status);
+    document.querySelector('#mact').innerHTML = activityHTML(cs.events, true);
+    reviewPanel(document.querySelector('#mdecide'), cs.state, cs.clock, me, 'case', post, paint);
+  };
+  paint(d);
+  wireDrafts(`/aml/cases/${enc}/narrative`);
+  main.querySelectorAll('[data-split]').forEach(b => b.onclick = () => ask({ text: 'Say why this alert does not belong with the others. It will not be grouped again, and the reason goes in the audit log. Its own review still works.', required: true, ok: 'Split off', run: reason => api(`/aml/cases/${enc}/split`, { method: 'POST', body: JSON.stringify({ alertId: b.dataset.split, reason }) }) }, () => { toast('Saved to the audit log'); route(); }));
+}
+
+/* ------------------------------------------------------------------ reports due */
+async function reportsDue() {
+  const d = await api('/reports-due'), t = d.tiles, me = meUser();
+  const kpi = (l, v, s, tip, hot) => `<div class="kpi"><div class="l">${l} ${info(tip)}</div><div class="v ${hot && v ? 'bad' : ''}">${v}</div><div class="s">${s}</div></div>`;
+  const link = r => r.kind === 'case' ? '#/cases/' + encodeURIComponent(r.id) : r.kind === 'aml' ? '#/aml/' + encodeURIComponent(r.id) : '#/mule/' + encodeURIComponent(r.id);
+  const what = r => r.status === 'escalated' ? 'Waiting for the Compliance Officer' : r.status === 'suspicion' ? 'Suspicion established, not yet submitted' : r.status === 'filed' ? 'Submitted' : 'No reasonable grounds';
+  main.innerHTML = `<div class="pagehead"><div><h1>Reports due</h1><p class="sub">Internal suspicious transaction reports and their deadlines · ${chainBadge(d.chain)}</p></div></div>
+    <div class="kpis4">${kpi('Overdue', t.overdue, 'past the deadline', 'Open reports past their deadline.', true)}${kpi('Due today', t.dueToday, 'deadline is today', 'Open reports whose deadline falls today, Malaysia time.', true)}
+      ${kpi('Waiting for officer', t.waitingReview, 'not yet evaluated', 'Raised by an analyst, not yet evaluated by the Compliance Officer.')}${kpi('Submitted late', t.submittedLate, 'after the deadline', 'Reports marked submitted after the end of the next working day from suspicion.', true)}</div>
+    <section class="card" style="margin-top:16px"><header><h2>How the clocks work ${info('BNM para 22.2.6: the Compliance Officer submits within the next working day from the date suspicion is established. Para 22.2.2: the bank sets how long the officer may take to review an internal report. This page records and flags. It never submits anything to BNM.')}</h2></header>
+      <div class="body"><ul class="why"><li><b>Submission clock</b>: ends at the end of the next working day after the officer establishes suspicion. This reading of the rule is not yet confirmed with BNM.</li>
+      <li><b>Review clock</b>: ${d.policy.reviewDays == null ? '<b>no policy is set</b>, so no review deadline is shown and nothing is assumed.' : `${d.policy.reviewDays} working days from the internal report (${esc(d.policy.source)}${d.policy.source === 'demo default' ? ': a demo value, not BNM guidance' : ''}).`}</li>
+      <li><b>Working days</b>: ${esc(d.calendar.note)}${d.calendar.loaded ? '' : ' Deadlines can be a day early if a public holiday falls inside them.'}</li></ul></div></section>
+    <section class="card" style="margin-top:16px"><header><h2>${d.rows.length} report${d.rows.length === 1 ? '' : 's'}</h2></header>${d.rows.length ? `<div class="tablewrap flat"><table class="dense"><thead><tr><th scope="col"><span>Case</span></th><th scope="col"><span>Status</span></th><th scope="col"><span>Clock started</span></th><th scope="col"><span>Deadline</span></th><th scope="col"><span>State</span></th><th scope="col"><span>Owner</span></th></tr></thead><tbody>
+      ${d.rows.map(r => `<tr class="click" data-href="${link(r)}"><td><a href="${link(r)}"><b>${esc(r.title)}</b></a><br><span class="muted">${esc(r.id)}</span></td><td>${what(r)}${r.reference ? `<br><span class="muted">Ref ${esc(r.reference)}</span>` : ''}</td><td>${MYT(r.startedAt)}</td><td>${r.dueAt ? MYT(r.dueAt) : '–'}</td><td>${cchip(r.state)}</td><td>${esc(r.owner ?? '–')}</td></tr>`).join('')}</tbody></table></div>`
+      : '<div class="body"><p class="muted" style="margin:0">No internal reports yet. When an analyst raises one from a mule network or typology alert, its clock appears here.</p></div>'}</section>
+    <p class="foot">${me?.role === 'compliance_officer' ? 'You are signed in as the Compliance Officer. Open a case to evaluate or submit it.' : 'Only the Compliance Officer can establish suspicion or mark a report submitted.'} Synthetic data.</p>`;
+  main.querySelectorAll('tr.click').forEach(tr => tr.onclick = e => { if (!e.target.closest('a')) location.hash = tr.dataset.href; });
 }
 
 /* ------------------------------------------------------------------ dealer concentration */
@@ -863,7 +1043,7 @@ async function model() {
       <div class="tablewrap flat"><table class="dense"><thead><tr><th scope="col"><span>Graph signal</span></th><th scope="col"><span>How it scores</span></th></tr></thead><tbody>${m.loan.scoring.map(s => `<tr><td><b>${esc(s.rule)}</b></td><td>${esc(s.detail)}</td></tr>`).join('')}</tbody></table></div>
       <p class="muted" style="margin:8px 0 0">Referral at ${m.loan.referAt}. Strong links: ${m.loan.strongLinks.join(', ')}. Weak links: ${m.loan.weakLinks.join(', ')}.</p></div></section>
     <section class="card" style="margin-top:14px"><header><h2>Typology alerts ${info('Rules for money-laundering and risk patterns. Thresholds are shown so a reviewer can see exactly what fires an alert.')}</h2></header><div class="body"><p style="margin:0 0 8px">${esc(m.aml.note)}</p>
-      <div class="tablewrap flat"><table class="dense"><thead><tr><th scope="col"><span>Pattern</span></th><th scope="col"><span>What it looks for</span></th></tr></thead><tbody>${m.aml.types.map(t => `<tr><td><b>${esc(t.label)}</b></td><td>${esc(t.blurb)}</td></tr>`).join('')}</tbody></table></div></div></section>
+      <div class="tablewrap flat"><table class="dense"><thead><tr><th scope="col"><span>Pattern</span></th><th scope="col"><span>What it looks for</span></th><th scope="col"><span>BNM policy document ${info('Examples in ' + m.aml.bnmDoc.name + ', issued ' + m.aml.bnmDoc.issued + '. A mapping for review, not a claim of compliance.')}</span></th></tr></thead><tbody>${m.aml.types.map(t => `<tr><td><b>${esc(t.label)}</b></td><td>${esc(t.blurb)}</td><td>${bnmHTML(t.bnm)}</td></tr>`).join('')}</tbody></table></div></div></section>
     <div class="dash2" style="margin-top:14px"><section class="card"><header><h2>Data</h2></header><div class="body"><h4 class="mini">Used</h4>${list(m.data.used)}<h4 class="mini">Not used</h4>${list(m.data.notUsed)}<p style="margin:8px 0 0">${esc(m.data.timeRule)}</p><p style="margin:8px 0 0">${esc(m.data.identityMatching)}</p></div></section>
       <section class="card"><header><h2>AI drafting</h2></header><div class="body"><p style="margin:0 0 8px">${esc(m.ai.role)}</p><p style="margin:0 0 8px"><b>${esc(m.ai.engine)}</b></p><p style="margin:0">${esc(m.ai.guard)}</p></div></section></div>
     <section class="card" style="margin-top:14px"><header><h2>What has not been proven</h2></header><div class="body">${list(m.limits)}<h4 class="mini">Not yet done for a bank deployment</h4>${list(m.notDone)}</div></section>`;
